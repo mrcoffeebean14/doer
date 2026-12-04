@@ -1,0 +1,99 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Glance</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 600 12px system-ui, sans-serif; user-select: none; }
+  main { position: absolute; inset: 2px; border-radius: 999px; background: hsla(252, 10%, 10%, .8);
+         box-shadow: 0 0 0 1px rgba(207, 226, 255, .24), 0 -.5px 0 0 rgba(255, 255, 255, .8); overflow: hidden; }
+  #drag { position: absolute; inset: 0; width: 100%; border: 0; background: transparent; cursor: default; }
+  #drag:hover + .glow { filter: brightness(3); }
+  .glow { position: absolute; inset: 0; pointer-events: none; border-radius: 999px; background: hsla(252, 10%, 10%, .8); transition: filter 75ms; }
+  #logo { position: absolute; left: 12px; top: 50%; translate: 0 -50%; width: 24px; height: 24px; pointer-events: none; }
+  .right { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 9px 0 8px; pointer-events: none; }
+  button.pill { pointer-events: auto; border: 0; color: #fff; font: inherit; cursor: pointer; transition: transform 150ms, filter 150ms; }
+  button.pill:hover { transform: scale(1.05); filter: brightness(1.25); }
+  #toggle { width: 66px; height: 32px; border-radius: 999px; display: flex; align-items: center; justify-content: center; gap: 4px;
+            background: linear-gradient(#0544a9, #022c70); box-shadow: 0 0 0 .5px #0c44a1, inset 0 -1px #022c70, inset 0 .5px #81b6ff; }
+  #toggle.open { background: linear-gradient(#2e3039, #272a31); box-shadow: inset 0 -1px #16171a, inset 0 .5px #afb3c4; }
+  #session { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center;
+             background: linear-gradient(#2e3039, #272a31); box-shadow: inset 0 -1px #16171a, inset 0 .5px #afb3c4; }
+  #session.live { background: linear-gradient(#b3261e, #7d1a15); }
+  svg { width: 14px; height: 14px; fill: currentColor; }
+  .shimmer { background: linear-gradient(90deg, #fff 30%, #8ab4ff 50%, #fff 70%) 0 0 / 200% 100%; -webkit-background-clip: text; color: transparent; animation: sh 1.2s linear infinite; }
+  @keyframes sh { to { background-position: -200% 0; } }
+  .spin { animation: spin 1s linear infinite; } @keyframes spin { to { rotate: 360deg; } }
+</style>
+</head>
+<body>
+<main>
+  <button id="drag" aria-label="Drag control window (click: open dashboard, double-click: reset position)" tabindex="-1"></button>
+  <div class="glow"></div>
+  <svg id="logo" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2.4"/><circle cx="12" cy="12" r="3.5" fill="#fff"/></svg>
+  <div class="right">
+    <button class="pill" id="toggle" tabindex="-1"></button>
+    <button class="pill" id="session" tabindex="-1"></button>
+  </div>
+</main>
+<script>
+  const ICON = {
+    sparkle: '<svg viewBox="0 0 20 20"><path d="M10 1l2.2 6.8L19 10l-6.8 2.2L10 19l-2.2-6.8L1 10l6.8-2.2z"/></svg>',
+    chevron: '<svg viewBox="0 0 20 20"><path d="M5 12l5-5 5 5" stroke="currentColor" stroke-width="2" fill="none"/></svg>',
+    x: '<svg viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="2"/></svg>',
+    mic: '<svg viewBox="0 0 20 20" style="width:18px;height:18px"><path d="M7 4a3 3 0 0 1 6 0v6a3 3 0 1 1-6 0V4Z"/><path d="M5.5 9.6a.75.75 0 0 0-1.5 0V10a6 6 0 0 0 5.25 5.95V17.5h-1.5a.75.75 0 0 0 0 1.5h4.5a.75.75 0 0 0 0-1.5h-1.5v-1.55A6 6 0 0 0 16 10v-.36a.75.75 0 0 0-1.5 0V10a4.5 4.5 0 0 1-9 0v-.36Z"/></svg>',
+    stop: '<svg viewBox="0 0 20 20" style="width:12px;height:12px"><rect x="3" y="3" width="14" height="14" rx="2"/></svg>',
+    spin: '<svg class="spin" viewBox="0 0 20 20"><path d="M10 2a8 8 0 1 0 8 8" stroke="currentColor" stroke-width="2.5" fill="none"/></svg>',
+  };
+  const $ = (id) => document.getElementById(id);
+  let busy = false;
+
+  function render(s) {
+    const t = $('toggle');
+    t.classList.toggle('open', s.showChat);
+    t.innerHTML = s.showChat
+      ? `${s.hideChatHidesControlWindow ? ICON.x : ICON.chevron}<span>Hide</span>`
+      : `${ICON.sparkle}<span class="${s.isChatRunning ? 'shimmer' : ''}">Ask</span>`;
+    const b = $('session');
+    busy = false;
+    b.classList.toggle('live', !!s.session);
+    b.setAttribute('aria-label', s.session ? 'Stop session' : 'Start session');
+    b.innerHTML = s.session ? ICON.stop : ICON.mic;
+  }
+  glance.on('state', render);
+  glance.getState().then(render);
+
+  $('toggle').onclick = () => glance.send('control-window-toggle-chat');
+  $('session').onclick = async () => {
+    if (busy) return;
+    busy = true;
+    $('session').innerHTML = ICON.spin;
+    const s = await glance.getState();
+    glance.send(s.session ? 'end-session' : 'start-session');
+  };
+
+  // Drag the pill by hand (the original does the same, so a plain click can open the dashboard).
+  let drag = null;
+  const drag$ = $('drag');
+  drag$.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    drag$.setPointerCapture(e.pointerId);
+    drag = { mx: e.screenX, my: e.screenY, wx: window.screenX, wy: window.screenY, moved: false };
+  };
+  drag$.onpointermove = (e) => {
+    if (!drag) return;
+    const dx = e.screenX - drag.mx, dy = e.screenY - drag.my;
+    if (!drag.moved && Math.hypot(dx, dy) <= 2) return;
+    drag.moved = true;
+    glance.send('control-window-drag', { x: Math.round(drag.wx + dx), y: Math.round(drag.wy + dy) });
+  };
+  drag$.onpointerup = (e) => {
+    const wasClick = drag && !drag.moved;
+    drag = null;
+    if (wasClick && e.detail === 1) glance.send('open-dashboard');
+  };
+  drag$.ondblclick = () => glance.send('control-window-reset-position');
+</script>
+</body>
+</html>

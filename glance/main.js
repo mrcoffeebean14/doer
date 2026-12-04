@@ -1,137 +1,474 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, session } = require('electron');
+// Main process. Mirrors the original's structure: one shared state, and windows/shortcuts/tray derived from it.
+const {
+  app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, session: electronSession,
+  Tray, Menu, nativeImage, nativeTheme, clipboard,
+} = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const bridge = require('./chat-bridge');
 const transcriber = require('./transcriber');
 
-if (!app.requestSingleInstanceLock()) app.quit();
+if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 
-const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json');
-let settings = { provider: 'chatgpt', chatId: '', invisible: true, screenshot: true };
-try { Object.assign(settings, JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'))); } catch {}
+const USER_DATA = app.getPath('userData');
+const STATE_FILE = path.join(USER_DATA, 'state.json');
+const SESSIONS_DIR = path.join(USER_DATA, 'sessions');
+const MODELS_DIR = transcriber.defaultCacheDir(USER_DATA);
+const PRELOAD = path.join(__dirname, 'preload.js');
+const PRODUCT = 'Glance';
 
-const DEFAULT_PROMPT = 'Look at my screen and help with whatever I am working on. Be concise.';
-const CONVO_PROMPT = 'Based on the conversation and my screen, what should I say next? Be concise.';
-const WIDTH = 540;
-const MODELS_DIR = transcriber.defaultCacheDir(app.getPath('userData'));
-let win;
-let transcript = []; // { role: 'me' | 'them', text }
-
-function buildPrompt(text) {
-  const convo = transcript.map((l) => `${l.role === 'me' ? 'Me' : 'Them'}: ${l.text}`).join('\n').slice(-6000);
-  const q = text.trim() || (convo ? CONVO_PROMPT : DEFAULT_PROMPT);
-  return convo ? `Live conversation transcript (Me = me, Them = the other side):\n${convo}\n\n${q}` : q;
-}
-
-function createWindow() {
-  const { workArea } = screen.getPrimaryDisplay();
-  win = new BrowserWindow({
-    width: WIDTH, height: 60,
-    x: workArea.x + Math.round((workArea.width - WIDTH) / 2), y: workArea.y + 25,
-    frame: false, transparent: true, resizable: false, alwaysOnTop: true, skipTaskbar: true,
-    hasShadow: false, fullscreenable: false, minimizable: false, show: false,
-    webPreferences: { preload: path.join(__dirname, 'preload.js') },
-  });
-  win.setAlwaysOnTop(true, 'screen-saver');
-  win.setContentProtection(settings.invisible);
-  win.loadFile(path.join(__dirname, 'index.html'));
-  win.once('ready-to-show', () => win.showInactive());
-}
-
-// Screenshot of the display the overlay is on, long edge capped at 1920 (same as the original).
-async function screenshot() {
-  const d = screen.getDisplayMatching(win.getBounds());
-  const k = Math.min(1, 1920 / Math.max(d.size.width, d.size.height));
-  const sources = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: { width: Math.round(d.size.width * k), height: Math.round(d.size.height * k) },
-  });
-  const src = sources.find((s) => s.display_id === String(d.id)) ?? sources[0];
-  if (!src || src.thumbnail.isEmpty()) throw new Error('Screen capture failed.');
-  return src.thumbnail;
-}
-
-const toRenderer = (ch, v) => { if (!win.isDestroyed()) win.webContents.send(ch, v); };
-const move = (dx, dy) => { const [x, y] = win.getPosition(); win.setPosition(x + dx, y + dy); };
-
-const SHORTCUTS = {
-  'CommandOrControl+\\': () => (win.isVisible() ? win.hide() : win.showInactive()),
-  'CommandOrControl+Enter': () => toRenderer('trigger-ask'),
-  'CommandOrControl+R': () => { transcript = []; toRenderer('clear'); },
-  // userGesture=true: getDisplayMedia (system audio) needs a user activation.
-  'CommandOrControl+Shift+\\': () => win.webContents.executeJavaScript('toggleSession()', true),
-  'CommandOrControl+Up': () => move(0, -40),
-  'CommandOrControl+Down': () => move(0, 40),
-  'CommandOrControl+Left': () => move(-40, 0),
-  'CommandOrControl+Right': () => move(40, 0),
-  'CommandOrControl+Shift+Up': () => toRenderer('scroll', -120),
-  'CommandOrControl+Shift+Down': () => toRenderer('scroll', 120),
+// ---------------------------------------------------------------- state
+const DEFAULT_SHORTCUTS = {
+  toggleVisibility: 'CommandOrControl+\\',
+  ask: 'CommandOrControl+Enter',
+  askWithScreen: 'CommandOrControl+Shift+Enter',
+  clear: 'CommandOrControl+R',
+  toggleSession: 'CommandOrControl+Shift+\\',
+  moveUp: 'CommandOrControl+Up',
+  moveDown: 'CommandOrControl+Down',
+  moveLeft: 'CommandOrControl+Left',
+  moveRight: 'CommandOrControl+Right',
+  scrollUp: 'CommandOrControl+Shift+Up',
+  scrollDown: 'CommandOrControl+Shift+Down',
+};
+const PERSISTED = {
+  provider: 'chatgpt', chatId: '',
+  isInvisible: false, noFocusWhenInvisible: false, isAmbientEnabled: false, hideChatHidesControlWindow: false,
+  // 'on-demand': a screenshot goes out only with the 📷 button / askWithScreen shortcut. 'always': with every question.
+  screenshotMode: 'on-demand', smartMode: false, shortcuts: DEFAULT_SHORTCUTS, theme: 'system', openAtLogin: false,
+  transcriptionLanguage: 'en-US', transcriptionQuality: 'standard', outputLanguage: 'en-US', micDeviceId: 'default',
+  modes: [], activeModeId: null,
+};
+const RUNTIME = {
+  appVersion: app.getVersion(),
+  showChat: true, showDashboard: true, dashboardFocusCount: 0,
+  chatWindowIsExpanded: false, isChatMoreMenuOpen: false, isChatModesMenuOpen: false,
+  isChatRunning: false, isRecordingShortcut: false, isCapturingScreenshot: false,
+  session: null, showSessionInactivityModal: false, transcriberStatus: null,
 };
 
-let busy = false;
-ipcMain.handle('ask', async (_e, text) => {
-  if (busy) throw new Error('Still waiting on the previous answer.');
-  if (!settings.chatId) throw new Error('Set a chat ID in settings first.');
-  busy = true;
+const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fallback; } };
+let state = { ...PERSISTED, ...readJson(STATE_FILE, {}), ...RUNTIME };
+state.shortcuts = { ...DEFAULT_SHORTCUTS, ...state.shortcuts };
+
+function patch(p) {
+  state = { ...state, ...p };
+  if (!state.showChat) Object.assign(state, { isChatMoreMenuOpen: false, isChatModesMenuOpen: false });
+  if (!state.session) state.showSessionInactivityModal = false;
+  const saved = Object.fromEntries(Object.keys(PERSISTED).map((k) => [k, state[k]]));
+  fs.writeFileSync(STATE_FILE, JSON.stringify(saved, null, 2));
+  update();
+}
+
+// ---------------------------------------------------------------- windows
+let control, chat, dashboard, tray = null, loaded = false, quitting = false;
+let lastDashboardFocus = 0, chatExpandedHeight = 500;
+
+const send = (w, ch, v) => { if (w && !w.isDestroyed()) w.webContents.send(ch, v); };
+const broadcast = (ch, v) => [control, chat, dashboard].forEach((w) => send(w, ch, v));
+
+function createWindows() {
+  const { bounds, workArea } = screen.getPrimaryDisplay();
+  const overlay = {
+    frame: false, transparent: true, resizable: false, alwaysOnTop: true, skipTaskbar: true, hasShadow: false,
+    fullscreenable: false, minimizable: false, maximizable: false, closable: false, show: false, acceptFirstMouse: true,
+    webPreferences: { preload: PRELOAD, backgroundThrottling: false },
+  };
+  control = new BrowserWindow({ ...overlay, width: 163, height: 50, x: bounds.x + Math.round((bounds.width - 163) / 2), y: workArea.y + 25 });
+  chat = new BrowserWindow({ ...overlay, width: 540, height: 140, movable: false });
+  for (const w of [control, chat]) w.setAlwaysOnTop(true, 'screen-saver');
+
+  dashboard = new BrowserWindow({
+    width: 1050, height: 700, minWidth: 800, minHeight: 600, show: false, title: PRODUCT, autoHideMenuBar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#09090B' : '#FFFFFF', webPreferences: { preload: PRELOAD },
+  });
+  dashboard.on('close', (e) => { if (!quitting) { e.preventDefault(); patch({ showDashboard: false }); } });
+
+  const pages = [[control, 'control.html'], [chat, 'chat.html'], [dashboard, 'dashboard.html']];
+  Promise.all(pages.map(([w, file]) => w.loadFile(path.join(__dirname, file)))).then(() => { loaded = true; update(); });
+}
+
+function setVisible(w, on) {
+  if (on && !w.isVisible()) w.showInactive();
+  else if (!on && w.isVisible()) w.hide();
+}
+
+// The chat panel hangs 6px under the control pill, centred on it.
+function positionChat() {
+  const c = control.getBounds(), b = chat.getBounds();
+  chat.setPosition(c.x + Math.round((c.width - b.width) / 2), c.y + c.height + 6);
+}
+
+function moveControlTo(x, y) {
+  const wa = screen.getDisplayMatching({ x, y, width: 163, height: 50 }).workArea;
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+  // Keep room under the pill for the chat panel.
+  control.setPosition(clamp(x, wa.x, wa.x + wa.width - 163), clamp(y, wa.y, wa.y + wa.height - 50 - 150));
+  positionChat();
+}
+const moveControlBy = (dx, dy) => { const [x, y] = control.getPosition(); moveControlTo(x + dx, y + dy); };
+function resetControlPosition() {
+  const { bounds, workArea } = screen.getDisplayMatching(control.getBounds());
+  moveControlTo(bounds.x + Math.round((bounds.width - 163) / 2), workArea.y + 25);
+  chatExpandedHeight = 500;
+}
+
+function chatHeight() {
+  if (state.chatWindowIsExpanded) return chatExpandedHeight;
+  if (state.isChatMoreMenuOpen || state.isChatModesMenuOpen) return 500;
+  return (state.isInvisible ? 152 : 140) + (state.session ? 44 : 0); // + live transcript strip
+}
+function sizeChat() {
+  if (chat.getContentSize()[1] !== chatHeight()) {
+    chat.setResizable(true); // Windows ignores setSize on non-resizable windows.
+    chat.setMinimumSize(0, 0);
+    chat.setContentSize(540, chatHeight());
+    chat.setResizable(false);
+  }
+  positionChat();
+}
+
+function updateWindows() {
+  if (!loaded) return;
+  const protect = state.isInvisible || state.isCapturingScreenshot;
+  const focusable = !(state.isInvisible && state.noFocusWhenInvisible);
+  for (const w of [control, chat]) {
+    w.setContentProtection(protect);
+    if (w.isFocusable() !== focusable) { w.setFocusable(focusable); w.setSkipTaskbar(true); }
+  }
+  dashboard.setContentProtection(protect);
+  const active = !!state.session || state.isAmbientEnabled;
+  setVisible(control, active && (state.showChat || !state.hideChatHidesControlWindow));
+  setVisible(chat, active && state.showChat);
+  sizeChat();
+  if (state.showDashboard) {
+    if (!dashboard.isVisible()) dashboard.show();
+    if (state.dashboardFocusCount !== lastDashboardFocus) dashboard.focus();
+  } else if (dashboard.isVisible()) dashboard.hide();
+  lastDashboardFocus = state.dashboardFocusCount;
+}
+
+function openDashboard(page) {
+  if (page) send(dashboard, 'dashboard-navigate', page);
+  patch({ showDashboard: true, dashboardFocusCount: state.dashboardFocusCount + 1 });
+}
+
+// ---------------------------------------------------------------- shortcuts
+function toggleChat() {
+  const show = !state.showChat;
+  patch({ showChat: show });
+  if (show && !state.isInvisible) { if (chat.isFocusable()) chat.focus(); send(chat, 'chat-focus-input'); }
+  if (!show) send(chat, 'chat-blur-input');
+}
+
+const SHORTCUT_ACTIONS = {
+  toggleVisibility: toggleChat,
+  ask: () => send(chat, 'chat-submit', { withScreen: false }),
+  askWithScreen: () => send(chat, 'chat-submit', { withScreen: true }),
+  clear: () => clearChat(),
+  toggleSession: () => (state.session ? endSession() : startSession()),
+  moveUp: () => moveControlBy(0, -80),
+  moveDown: () => moveControlBy(0, 80),
+  moveLeft: () => moveControlBy(-80, 0),
+  moveRight: () => moveControlBy(80, 0),
+  scrollUp: () => send(chat, 'chat-scroll', -240),
+  scrollDown: () => send(chat, 'chat-scroll', 240),
+};
+const registered = {};
+function updateShortcuts() {
+  const active = loaded && (!!state.session || state.isAmbientEnabled);
+  const chatOn = active && state.showChat;
+  const enabled = state.isRecordingShortcut ? {} : {
+    toggleVisibility: active, ask: chatOn, askWithScreen: chatOn, clear: chatOn, toggleSession: loaded,
+    moveUp: active, moveDown: active, moveLeft: active, moveRight: active, scrollUp: chatOn, scrollDown: chatOn,
+  };
+  for (const key of Object.keys(SHORTCUT_ACTIONS)) {
+    const want = enabled[key] ? state.shortcuts[key] : null;
+    if (registered[key] === want) continue;
+    if (registered[key]) globalShortcut.unregister(registered[key]);
+    registered[key] = null;
+    try {
+      if (want && globalShortcut.register(want, SHORTCUT_ACTIONS[key])) registered[key] = want;
+      else if (want) console.warn(`Shortcut ${want} is taken by another app`);
+    } catch { console.warn(`Invalid shortcut: ${want}`); }
+  }
+}
+
+// ---------------------------------------------------------------- tray
+function dotIcon([r, g, b]) {
+  const s = 16, buf = Buffer.alloc(s * s * 4);
+  for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
+    const a = Math.max(0, Math.min(1, 7 - Math.hypot(x - 7.5, y - 7.5)));
+    buf.set([b * a, g * a, r * a, 255 * a], (y * s + x) * 4); // BGRA, premultiplied
+  }
+  return nativeImage.createFromBitmap(buf, { width: s, height: s });
+}
+
+function updateTray() {
+  // Like the original: no tray icon at all while invisible.
+  if (!loaded || state.isInvisible) { tray?.destroy(); tray = null; return; }
+  if (!tray) {
+    tray = new Tray(dotIcon([120, 120, 140]));
+    tray.setToolTip(PRODUCT);
+    tray.on('click', () => openDashboard());
+  }
+  tray.setImage(dotIcon(state.session ? [220, 60, 50] : [120, 120, 140]));
+  const controlShown = !!state.session || state.isAmbientEnabled;
+  tray.setContextMenu(Menu.buildFromTemplate([
+    !state.session && { label: 'Start Listening', click: startSession },
+    controlShown && { label: `${state.showChat ? 'Hide' : 'Show'} ${PRODUCT}`, click: () => patch({ showChat: !state.showChat }) },
+    controlShown && { label: state.isInvisible ? 'Disable Invisibility' : 'Enable Invisibility', click: () => patch({ isInvisible: !state.isInvisible }) },
+    { type: 'separator' },
+    { label: 'View Sessions', click: () => openDashboard('sessions') },
+    { label: 'Preferences', click: () => openDashboard('general') },
+    { type: 'separator' },
+    state.session && { label: 'Stop Listening', click: endSession },
+    { label: `Quit ${PRODUCT}`, click: () => app.quit() },
+  ].filter(Boolean)));
+}
+
+// ---------------------------------------------------------------- update loop
+let lastLogin = null;
+function update() {
+  nativeTheme.themeSource = state.theme;
+  if (lastLogin !== state.openAtLogin) { lastLogin = state.openAtLogin; app.setLoginItemSettings({ openAtLogin: state.openAtLogin }); }
+  updateWindows();
+  updateShortcuts();
+  updateTray();
+  broadcast('state', state);
+}
+
+// ---------------------------------------------------------------- session
+let inactivityTimer = null;
+function bumpActivity() {
+  clearTimeout(inactivityTimer);
+  if (!state.session) return;
+  // 10 minutes with no new transcript or chat: ask whether the user is still there.
+  inactivityTimer = setTimeout(() => patch({
+    showChat: false, showDashboard: true, dashboardFocusCount: state.dashboardFocusCount + 1, showSessionInactivityModal: true,
+  }), 10 * 60000);
+}
+
+function startSession() {
+  if (state.session || !loaded) return;
+  messages = [];
+  emitMessages();
+  patch({
+    session: {
+      id: crypto.randomUUID(), createdAt: Date.now(), modeId: state.activeModeId,
+      language: state.transcriptionLanguage, quality: state.transcriptionQuality, transcript: [],
+    },
+    showChat: true, chatWindowIsExpanded: false,
+  });
+  // userGesture=true: getDisplayMedia (system audio) needs a user activation.
+  chat.webContents.executeJavaScript('startCapture()', true);
+  patch({ transcriberStatus: 'Loading speech model (first time downloads it)…' });
+  transcriber.load(MODELS_DIR, state.transcriptionLanguage, state.transcriptionQuality)
+    .then(() => patch({ transcriberStatus: null }))
+    .catch((e) => patch({ transcriberStatus: `Speech model failed: ${e.message}` }));
+  bumpActivity();
+}
+
+function endSession() {
+  const s = state.session;
+  if (!s) return;
+  chat.webContents.executeJavaScript('stopCapture()', true);
+  fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+  const mode = state.modes.find((m) => m.id === s.modeId);
+  fs.writeFileSync(path.join(SESSIONS_DIR, `${s.id}.json`), JSON.stringify({
+    ...s, endedAt: Date.now(), modeName: mode?.name ?? 'General',
+    messages: messages.filter((m) => m.status !== 'running').map(({ screenshot, ...m }) => m),
+  }, null, 2));
+  clearTimeout(inactivityTimer);
+  patch({ session: null });
+  send(dashboard, 'sessions-changed');
+}
+
+// ---------------------------------------------------------------- chat
+let messages = []; // { id, role, display, text, html, status, screenshot, error, transcriptUpTo }
+let running = null, pending = null, lastModeKey = null;
+const languageName = (code) => new Intl.DisplayNames(['en'], { type: 'language' }).of(code.split('-')[0]);
+const emitMessages = () => send(chat, 'chat-messages', messages);
+
+async function screenshot() {
+  patch({ isCapturingScreenshot: true }); // keeps the overlay out of its own screenshot
   try {
-    return await bridge.send({
-      provider: bridge.PROVIDERS[settings.provider],
-      chatId: settings.chatId,
-      text: buildPrompt(String(text)),
-      image: settings.screenshot ? await screenshot() : null,
-      onText: (t) => toRenderer('answer', t),
+    const d = screen.getDisplayMatching(chat.getBounds());
+    const k = Math.min(1, 1920 / Math.max(d.size.width, d.size.height));
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'], thumbnailSize: { width: Math.round(d.size.width * k), height: Math.round(d.size.height * k) },
     });
+    const src = sources.find((s) => s.display_id === String(d.id)) ?? sources[0];
+    if (!src || src.thumbnail.isEmpty()) throw new Error('Screen capture failed.');
+    return src.thumbnail;
   } finally {
-    busy = false;
+    patch({ isCapturingScreenshot: false });
   }
-});
+}
 
-ipcMain.handle('get-settings', () => settings);
-ipcMain.handle('save-settings', (_e, patch) => {
-  // Accept a full chat URL or a bare ID.
-  if ('chatId' in patch) patch.chatId = String(patch.chatId).trim().split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
-  if (patch.provider && !bridge.PROVIDERS[patch.provider]) delete patch.provider;
-  settings = { ...settings, ...patch };
-  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
-  win.setContentProtection(settings.invisible);
-  return settings;
-});
-ipcMain.on('session', (_e, on) => {
-  if (!on) return;
-  toRenderer('transcript-status', 'Loading speech model (first time downloads ~80 MB)…');
-  transcriber.load(MODELS_DIR)
-    .then(() => toRenderer('transcript-status', 'Listening…'))
-    .catch((e) => toRenderer('transcript-status', `Speech model failed: ${e.message}`));
-});
-ipcMain.handle('transcribe', async (_e, role, audio) => {
+// Mode/context once, then (only if attached) a screenshot note, the new transcript lines, and the question.
+function buildMessage(text, since, withScreen) {
+  const lines = (state.session?.transcript ?? []).filter((l) => l.createdAt > since);
+  const mode = state.modes.find((m) => m.id === state.activeModeId);
+  const modeKey = mode ? `${mode.id}:${mode.updatedAt}` : 'general';
+  const sendMode = mode && modeKey !== lastModeKey;
+  lastModeKey = modeKey;
+  const files = sendMode && (mode.files ?? []).map((f) => `<file name="${f.name}">\n${f.text}\n</file>`).join('\n');
+  const body = [
+    sendMode && mode.prompt && `<instructions>\n${mode.prompt}\n</instructions>`,
+    files && `<reference_files>\n${files}\n</reference_files>`,
+    state.outputLanguage !== 'en-US' && `<output_language>\nRespond in ${languageName(state.outputLanguage)}.\n</output_language>`,
+    state.smartMode && '<smart_mode>\nThink carefully and reason step by step before answering.\n</smart_mode>',
+    withScreen && '<screen>\nA screenshot of my screen is attached.\n</screen>',
+    lines.length && `<audio_transcript>\n${lines.map((l) => `- ${l.role === 'me' ? 'Me' : 'Them'}: ${l.text}`).join('\n')}\n</audio_transcript>`,
+    text,
+  ].filter(Boolean).join('\n\n');
+  return { body, upTo: lines.at(-1)?.createdAt ?? since };
+}
+
+async function ask({ text, display, withScreen = false }) {
+  patch({ chatWindowIsExpanded: true });
+  if (running) { pending = { text, display, withScreen }; bridge.cancel(); return; } // newest question wins, like the original
+  bumpActivity();
+  withScreen ||= state.screenshotMode === 'always';
+  const since = [...messages].reverse().find((m) => m.role === 'user')?.transcriptUpTo ?? 0;
+  const { body, upTo } = buildMessage(text, since, withScreen);
+  const user = { id: crypto.randomUUID(), role: 'user', text, display: display || text, withScreen, transcriptUpTo: upTo };
+  const reply = { id: crypto.randomUUID(), role: 'assistant', text: '', html: '', status: 'running' };
+  messages.push(user, reply);
+  running = reply;
+  patch({ isChatRunning: true });
   try {
-    const text = await transcriber.transcribe(MODELS_DIR, audio);
-    if (!text) return;
-    transcript.push({ role, text });
-    toRenderer('transcript', transcript.slice(-8));
+    if (!state.chatId) throw new Error(`No chat connected. Open ${PRODUCT} settings → AI chat and paste a chat link.`);
+    const image = withScreen ? await screenshot() : null;
+    if (image) user.screenshot = image.resize({ width: 480 }).toDataURL();
+    emitMessages();
+    const r = await bridge.send({
+      provider: bridge.PROVIDERS[state.provider], chatId: state.chatId, text: body, image,
+      onUpdate: (u) => { Object.assign(reply, u); send(chat, 'chat-update', reply); },
+    });
+    Object.assign(reply, r, { status: 'complete' });
   } catch (e) {
-    toRenderer('transcript-status', `Transcription failed: ${e.message}`);
+    Object.assign(reply, { status: e.cancelled ? 'complete' : 'error', error: e.message });
   }
-});
-ipcMain.on('login', () => bridge.login(bridge.PROVIDERS[settings.provider]));
-ipcMain.on('quit', () => app.quit());
-ipcMain.on('resize', (_e, h) => {
-  // Windows ignores setSize on non-resizable windows.
-  win.setResizable(true);
-  win.setSize(WIDTH, Math.ceil(h));
-  win.setResizable(false);
-});
+  running = null;
+  patch({ isChatRunning: false });
+  emitMessages();
+  bumpActivity();
+  if (pending) { const p = pending; pending = null; ask(p); }
+}
 
+function clearChat() {
+  if (running) bridge.cancel();
+  pending = null;
+  messages = [];
+  emitMessages();
+  send(chat, 'chat-clear-input');
+  patch({ chatWindowIsExpanded: false });
+}
+
+// ---------------------------------------------------------------- notes (dashboard)
+async function generateNotes(id) {
+  const file = path.join(SESSIONS_DIR, `${id}.json`);
+  const s = readJson(file, null);
+  if (!s) throw new Error('Session not found.');
+  const mode = state.modes.find((m) => m.id === s.modeId);
+  const sections = mode?.sections?.length ? mode.sections : [
+    { title: 'Overview', prompt: 'Concise overview of the conversation and any note-worthy points that were mentioned.' },
+    { title: 'Action Items', prompt: 'All action items that were said I would do after the meeting.' },
+  ];
+  const transcript = s.transcript.map((l) => `- ${l.role === 'me' ? 'Me' : 'Them'}: ${l.text}`).join('\n') || '(no transcript)';
+  const r = await bridge.send({
+    provider: bridge.PROVIDERS[state.provider], chatId: state.chatId,
+    text: `Write meeting notes for the conversation below, with exactly these sections:\n${sections.map((x) => `## ${x.title}\n${x.prompt}`).join('\n')}\n\n<audio_transcript>\n${transcript}\n</audio_transcript>`,
+  });
+  s.notes = r;
+  fs.writeFileSync(file, JSON.stringify(s, null, 2));
+  return r;
+}
+
+// ---------------------------------------------------------------- IPC
+const PATCHABLE = new Set([...Object.keys(PERSISTED), 'showChat', 'showDashboard', 'chatWindowIsExpanded',
+  'isChatMoreMenuOpen', 'isChatModesMenuOpen', 'isRecordingShortcut', 'showSessionInactivityModal']);
+
+ipcMain.handle('get-state', () => state);
+ipcMain.handle('patch-state', (_e, p) => {
+  const clean = Object.fromEntries(Object.entries(p).filter(([k]) => PATCHABLE.has(k)));
+  if ('chatId' in clean) clean.chatId = String(clean.chatId).trim().split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
+  if (clean.showSessionInactivityModal === false) bumpActivity();
+  patch(clean);
+});
+ipcMain.handle('get-messages', () => messages);
+ipcMain.on('ask', (_e, q) => ask(q));
+ipcMain.on('chat-retry', () => {
+  const i = messages.findLastIndex((m) => m.role === 'user');
+  if (i < 0 || running) return;
+  const { text, display, withScreen } = messages[i];
+  messages = messages.slice(0, i);
+  ask({ text, display, withScreen });
+});
+ipcMain.on('chat-dismiss-error', () => {
+  messages = messages.filter((m) => m.status !== 'error');
+  emitMessages();
+});
+ipcMain.on('copy-text', (_e, t) => clipboard.writeText(String(t)));
+ipcMain.on('chat-window-resize', (_e, h) => {
+  chatExpandedHeight = Math.min(Math.max(Math.ceil(h), 350), 640);
+  if (state.chatWindowIsExpanded) sizeChat();
+});
+ipcMain.on('control-window-drag', (_e, { x, y }) => moveControlTo(x, y));
+ipcMain.on('control-window-reset-position', () => { resetControlPosition(); sizeChat(); });
+ipcMain.on('control-window-toggle-chat', toggleChat);
+ipcMain.on('open-dashboard', (_e, page) => {
+  openDashboard(page);
+  if (page) patch({ showChat: false }); // the original hides the chat when jumping to settings from it
+});
+ipcMain.on('start-session', startSession);
+ipcMain.on('end-session', endSession);
+ipcMain.handle('transcribe', async (_e, role, audio) => {
+  const s = state.session;
+  if (!s) return;
+  const text = await transcriber.transcribe(MODELS_DIR, audio, s.language, s.quality).catch((e) => {
+    patch({ transcriberStatus: `Transcription failed: ${e.message}` });
+    return '';
+  });
+  if (!text || state.session?.id !== s.id) return;
+  patch({ session: { ...state.session, transcript: [...state.session.transcript, { role, text, createdAt: Date.now() }] } });
+  bumpActivity();
+});
+ipcMain.on('login', () => bridge.login(bridge.PROVIDERS[state.provider]));
+ipcMain.handle('list-sessions', () => {
+  if (!fs.existsSync(SESSIONS_DIR)) return [];
+  return fs.readdirSync(SESSIONS_DIR).filter((f) => f.endsWith('.json'))
+    .map((f) => readJson(path.join(SESSIONS_DIR, f), null)).filter(Boolean)
+    .map(({ id, createdAt, endedAt, modeName, transcript, messages: m }) => ({
+      id, createdAt, endedAt, modeName,
+      preview: (m?.find((x) => x.role === 'user')?.display ?? transcript[0]?.text ?? 'No activity').slice(0, 120),
+    }))
+    .sort((a, b) => b.createdAt - a.createdAt);
+});
+ipcMain.handle('get-session', (_e, id) => readJson(path.join(SESSIONS_DIR, `${path.basename(id)}.json`), null));
+ipcMain.handle('delete-session', (_e, id) => fs.rmSync(path.join(SESSIONS_DIR, `${path.basename(id)}.json`), { force: true }));
+ipcMain.handle('generate-notes', (_e, id) => generateNotes(path.basename(id)));
+ipcMain.on('quit-app', () => app.quit());
+
+// ---------------------------------------------------------------- lifecycle
 app.whenReady().then(() => {
   // System audio: getDisplayMedia gets the screen + Windows loopback audio (the renderer drops the video).
-  session.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
+  electronSession.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
     desktopCapturer.getSources({ types: ['screen'] })
       .then(([src]) => cb(src ? { video: src, audio: 'loopback' } : {}))
       .catch(() => cb({}));
   });
-  createWindow();
-  for (const [key, fn] of Object.entries(SHORTCUTS)) {
-    if (!globalShortcut.register(key, fn)) console.warn(`Shortcut ${key} is taken by another app`);
-  }
+  createWindows();
+  update();
+  screen.on('display-metrics-changed', () => moveControlBy(0, 0));
+});
+app.on('second-instance', () => openDashboard());
+app.on('before-quit', () => {
+  quitting = true;
+  for (const w of BrowserWindow.getAllWindows()) w.destroy(); // overlays are closable: false
 });
 app.on('will-quit', () => globalShortcut.unregisterAll());
+app.on('window-all-closed', () => {});

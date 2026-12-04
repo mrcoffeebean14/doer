@@ -1,0 +1,391 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Glance</title>
+<style>
+  :root { --bg: #fff; --panel: #f6f6f8; --fg: #111; --muted: #6b6b76; --line: #e4e4e8; --accent: #1e5cf8; --danger: #c9372c; color-scheme: light; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #09090b; --panel: #141418; --fg: #f2f2f5; --muted: #9a9aa6; --line: #26262c; color-scheme: dark; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; background: var(--bg); color: var(--fg); font: 14px/1.5 system-ui, sans-serif; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  nav { width: 220px; flex: none; padding: 16px 10px; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 2px; }
+  nav .brand { font-weight: 700; font-size: 18px; padding: 0 8px 12px; }
+  nav h6 { margin: 14px 8px 4px; font-size: 11px; color: var(--muted); text-transform: none; }
+  nav button.link { text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 6px; }
+  nav button.link[aria-current=page] { background: var(--line); font-weight: 600; }
+  nav .spacer { flex: 1; }
+  main { flex: 1; overflow-y: auto; padding: 28px 36px; }
+  main > div { max-width: 820px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -.01em; } h2 { font-size: 16px; margin: 24px 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 18px; }
+  .btn { border: 1px solid var(--line); background: var(--bg); padding: 6px 12px; border-radius: 8px; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.danger { color: var(--danger); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .listen { width: 100%; margin-bottom: 8px; }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; background: var(--bg); }
+  .row { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .row .text { flex: 1; } .row .text small { display: block; color: var(--muted); }
+  .switch { width: 36px; height: 20px; border-radius: 999px; border: 0; background: var(--line); position: relative; flex: none; }
+  .switch::after { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left 120ms; box-shadow: 0 1px 2px #0004; }
+  .switch[aria-checked=true] { background: var(--accent); } .switch[aria-checked=true]::after { left: 19px; }
+  input[type=text], select, textarea { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 6px 10px; }
+  textarea { width: 100%; min-height: 90px; resize: vertical; }
+  .session { cursor: pointer; } .session:hover { border-color: var(--accent); }
+  .meta { color: var(--muted); font-size: 12px; }
+  .live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--danger); margin-right: 6px; animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+  .transcript div { padding: 2px 0; } .transcript b { font-weight: 600; }
+  .qa .q { font-weight: 600; margin-top: 10px; } .qa .a, .pre { white-space: pre-wrap; }
+  .kbd { border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; background: var(--panel); min-width: 120px; text-align: center; }
+  .kbd.recording { border-color: var(--accent); color: var(--accent); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+  .template { text-align: left; cursor: pointer; } .template:hover { border-color: var(--accent); }
+  .modes { display: flex; gap: 20px; } .modes aside { width: 200px; flex: none; display: flex; flex-direction: column; gap: 4px; }
+  .modes aside button { text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 6px; }
+  .modes aside button[aria-current=true] { background: var(--line); }
+  .modes section { flex: 1; min-width: 0; }
+  .badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: #e0f2fe; color: #0369a1; }
+  .section { display: grid; grid-template-columns: 1fr 2fr auto; gap: 8px; margin-bottom: 6px; }
+  meter { width: 100%; height: 10px; }
+  .modal { position: fixed; inset: 0; background: #0008; display: grid; place-items: center; }
+  .modal .card { width: 380px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<nav>
+  <div class="brand">◉ Glance</div>
+  <button class="btn listen" id="listen"></button>
+  <button class="link" data-page="sessions">Sessions</button>
+  <button class="link" data-page="modes">Modes</button>
+  <h6>Settings</h6>
+  <button class="link" data-page="general">General</button>
+  <button class="link" data-page="ai">AI chat</button>
+  <button class="link" data-page="shortcuts">Keyboard shortcuts</button>
+  <button class="link" data-page="audio">Audio</button>
+  <div class="spacer"></div>
+  <button class="link" id="quit">Quit Glance</button>
+</nav>
+<main id="main"></main>
+<div class="modal" id="inactive" hidden>
+  <div class="card">
+    <h2 style="margin-top:0">Are you still there?</h2>
+    <p class="sub">No audio activity or Glance usage detected in the past 10 minutes.</p>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn danger" id="inactiveEnd">End Session</button>
+      <button class="btn primary" id="inactiveStay">I'm still here</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  let S = null, page = 'sessions', detailId = null, editModeId = null, recording = null, micTest = null;
+
+  // ---------- tiny DOM helper (never uses innerHTML with data)
+  function h(tag, props, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props ?? {})) {
+      if (k.startsWith('on')) e[k.toLowerCase()] = v;
+      else if (k === 'class') e.className = v;
+      else if (k !== 'value' && v != null && v !== false) e.setAttribute(k, v === true ? '' : v);
+    }
+    e.append(...kids.flat(Infinity).filter((x) => x != null && x !== false));
+    if (props && 'value' in props) e.value = props.value;
+    return e;
+  }
+  const sw = (checked, onClick, label) => h('button', { class: 'switch', role: 'switch', 'aria-checked': String(!!checked), 'aria-label': label, onClick });
+  const settingRow = (title, desc, control) => h('div', { class: 'row' }, h('div', { class: 'text' }, title, desc && h('small', null, desc)), control);
+  const fmtDate = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const fmtDur = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };
+  const patch = (p) => glance.patch(p);
+
+  // ---------- data from the original app
+  const TRANSCRIPTION_LANGS = [['en-US', 'English (recommended)'], ['ar', 'Arabic (العربية)'], ['bn-BD', 'Bengali (বাংলা)'], ['yue-HK', 'Cantonese (粵語)'],
+    ['nl-NL', 'Dutch (Nederlands)'], ['fa-IR', 'Farsi (فارسی)'], ['fr-FR', 'French (Français)'], ['de-DE', 'German (Deutsch)'], ['hi-IN', 'Hindi (हिंदी)'],
+    ['it-IT', 'Italian (Italiano)'], ['ja-JP', 'Japanese (日本語)'], ['ko-KR', 'Korean (한국어)'], ['zh-CN', 'Mandarin (普通话)'], ['pl-PL', 'Polish (Polski)'],
+    ['pt-PT', 'Portuguese (Português)'], ['ru-RU', 'Russian (Русский)'], ['es-ES', 'Spanish (Español)'], ['ta-IN', 'Tamil (தமிழ்)'], ['th-TH', 'Thai (ไทย)'],
+    ['tr-TR', 'Turkish (Türkçe)'], ['ur-PK', 'Urdu (اردو)']];
+  const OUTPUT_LANGS = [['en-US', 'English (recommended)'], ['fr-FR', 'French (Français)'], ['de-DE', 'German (Deutsch)'], ['it-IT', 'Italian (Italiano)'],
+    ['pt-PT', 'Portuguese (Português)'], ['es-ES', 'Spanish (Español)']];
+  const TEMPLATES = [
+    { name: 'Sales', description: 'Close deals with strategic discovery and objection handling.',
+      prompt: 'I am a salesperson selling to prospective buyer. Help me ask quality discovery questions, handle objections, and close the sale.',
+      sections: [['Action Items', 'All action items that were said I would do after the meeting.'], ['Outcome', 'Did I close the sale and what was the outcome of the conversation.'],
+        ['Prospect background', 'Background and context on who I was selling to.'], ['Discovery', 'What the prospect said during discovery.'],
+        ['Product', 'How I pitched the product and the prospect’s reaction.'], ['Objections', 'Objections from the prospect if there were any.']] },
+    { name: 'Recruiting', description: 'Evaluate candidates with structured interview insights.',
+      prompt: 'I am a recruiter evaluating job candidates for a position. Help me evaluate the candidate.',
+      sections: [['Action Items', 'All action items that I have to do after the meeting.'], ['Experience and skills', 'Candidate’s previous work experience and skills discussed.'],
+        ['Quality of responses', 'If there were questions asked, how well and how accurately the candidate answered each question.'],
+        ['Interest in company', 'What the candidate said about their interest in the company.'], ['Role expectations', 'Anything discussed about the position, salary expectations, etc.']] },
+    { name: 'Team Meet', description: 'Track action items and key decisions from meetings.',
+      prompt: 'I am in a team meeting. Help me understand what’s going on and contribute to the conversation if applicable.',
+      sections: [['Action Items', 'All action items that were said I would do after the meeting.'], ['Announcements', 'Any team-wide announcements from the meeting.'],
+        ['Team updates', 'Each team member’s progress, accomplishments, and current focus.'], ['Challenges or blockers', 'Any issues or obstacles raised that may affect progress.'],
+        ['Decisions made', 'Key decisions or agreements reached during the meeting.']] },
+    { name: 'Looking for work', description: 'Answer interview questions with confidence and clarity.',
+      prompt: 'I am a candidate interviewing for a position. Help me answer questions during the interview. If there is code, include line-by-line comments. If a behavioral question involves an example, respond with one specific example story.',
+      sections: [['Follow-up actions', 'Next interview steps or additional materials I said I would send if applicable.'], ['Overview', 'Overview of the interview, the company, and general structure.'],
+        ['Questions and responses', 'All questions asked to me during the interview and answers that gave.'], ['Areas to improve', 'What I could have done better during the interview.'],
+        ['Role details', 'Anything discussed about the position, salary expectations, etc.']] },
+    { name: 'Lecture', description: 'Capture key concepts and content from lectures.',
+      prompt: "I am a student listening to a lecture. Help me understand what's happening in the lecture.",
+      sections: [['Follow-up work', 'Follow-up reading, assignments, or tasks to complete.'], ['Topic', 'Main subject or theme of the lecture.'],
+        ['Key concepts', 'Core ideas or frameworks covered.'], ['Content', 'All content from the lecture with incredibly detailed bullet notes.']] },
+  ];
+  const SHORTCUTS = [
+    ['toggleVisibility', 'Toggle visibility of Glance'], ['ask', 'Ask Glance (question + audio transcript)'],
+    ['askWithScreen', 'Ask Glance with a screenshot of your screen'], ['clear', 'Clear the current conversation with Glance'],
+    ['toggleSession', 'Start or stop a Glance session'], ['moveUp', 'Move the window position up'], ['moveDown', 'Move the window position down'],
+    ['moveLeft', 'Move the window position left'], ['moveRight', 'Move the window position right'],
+    ['scrollUp', 'Scroll the response window up'], ['scrollDown', 'Scroll the response window down'],
+  ];
+  const DEFAULT_SHORTCUTS = { toggleVisibility: 'CommandOrControl+\\', ask: 'CommandOrControl+Enter', askWithScreen: 'CommandOrControl+Shift+Enter', clear: 'CommandOrControl+R', toggleSession: 'CommandOrControl+Shift+\\',
+    moveUp: 'CommandOrControl+Up', moveDown: 'CommandOrControl+Down', moveLeft: 'CommandOrControl+Left', moveRight: 'CommandOrControl+Right',
+    scrollUp: 'CommandOrControl+Shift+Up', scrollDown: 'CommandOrControl+Shift+Down' };
+  const pretty = (acc) => acc.replace('CommandOrControl', glance.platform === 'darwin' ? '⌘' : 'Ctrl');
+
+  // ---------- pages
+  const PAGES = {
+    async sessions() {
+      if (detailId) return sessionDetail(detailId);
+      const live = S.session && h('div', { class: 'card' },
+        h('div', { style: 'display:flex;align-items:center;gap:10px' },
+          h('div', { style: 'flex:1' }, h('span', { class: 'live' }), h('b', null, 'Recording '), h('span', { class: 'meta' }, fmtDur(Date.now() - S.session.createdAt))),
+          h('button', { class: 'btn danger', onClick: () => glance.send('end-session') }, 'End Session')),
+        h('div', { class: 'transcript', style: 'margin-top:8px' },
+          S.session.transcript.length ? S.session.transcript.slice(-30).map((l) => h('div', null, h('b', null, l.role === 'me' ? 'Me: ' : 'Them: '), l.text))
+            : h('div', { class: 'meta' }, S.transcriberStatus || 'Listening… speak to see the transcript here.')));
+      const list = await glance.invoke('list-sessions');
+      return [h('h1', null, 'Sessions'), h('p', { class: 'sub' }, 'Your past meetings, their chat and transcripts.'), live,
+        list.length ? list.map((s) => h('div', { class: 'card session', onClick: () => { detailId = s.id; render(); } },
+          h('div', null, h('b', null, fmtDate(s.createdAt)), h('span', { class: 'meta' }, `  ·  ${fmtDur(s.endedAt - s.createdAt)}  ·  ${s.modeName}`)),
+          h('div', { class: 'meta' }, s.preview)))
+          : !S.session && h('p', { class: 'meta' }, 'No sessions yet. Start listening to record one.')];
+    },
+    modes: modesPage,
+    general: () => [h('h1', null, 'General'), h('p', { class: 'sub' }, 'Customize how Glance works for you.'),
+      settingRow('Open Glance when you log in', 'Glance will open automatically when you log into your computer', sw(S.openAtLogin, () => patch({ openAtLogin: !S.openAtLogin }), 'Open at login')),
+      settingRow('Color Theme', 'Use light, dark, or match your system theme',
+        h('select', { value: S.theme, onChange: (e) => patch({ theme: e.target.value }) }, h('option', { value: 'system' }, 'System'), h('option', { value: 'light' }, 'Light'), h('option', { value: 'dark' }, 'Dark'))),
+      settingRow('Screenshots', `When a screenshot of your screen is sent to the chat. "Only when I ask" = the 📷 button or ${pretty(S.shortcuts.askWithScreen)}; everything else sends only text (your question + the audio transcript).`,
+        h('select', { value: S.screenshotMode, onChange: (e) => patch({ screenshotMode: e.target.value }) },
+          h('option', { value: 'on-demand' }, 'Only when I ask'), h('option', { value: 'always' }, 'With every question'))),
+      settingRow('Ambient AI Chat', 'Chat with Glance outside meetings', sw(S.isAmbientEnabled, () => patch({ isAmbientEnabled: !S.isAmbientEnabled }), 'Ambient AI chat')),
+      settingRow('Hide widget when hiding Glance', 'When hiding Glance, hide everything rather than just the chat window',
+        sw(S.hideChatHidesControlWindow, () => patch({ hideChatHidesControlWindow: !S.hideChatHidesControlWindow }), 'Hide widget')),
+      settingRow('Undetectability', 'Hide Glance from screen sharing and recordings', sw(S.isInvisible, () => patch({ isInvisible: !S.isInvisible }), 'Undetectability')),
+      S.isInvisible && settingRow('Avoid stealing focus', 'Keeps keyboard focus in your current app, to remain undetectable to apps that monitor active focus. Typing in the chat is disabled.',
+        sw(S.noFocusWhenInvisible, () => patch({ noFocusWhenInvisible: !S.noFocusWhenInvisible }), 'Avoid stealing focus')),
+      settingRow('Glance Version', null, h('span', { class: 'meta' }, S.appVersion))],
+    ai: () => [h('h1', null, 'AI chat'),
+      h('p', { class: 'sub' }, 'Glance sends every question to one chat in your own ChatGPT or Claude account and reads the reply back. Anything you write at the top of that chat applies to every answer.'),
+      settingRow('Service', null, h('select', { value: S.provider, onChange: (e) => patch({ provider: e.target.value }) },
+        h('option', { value: 'chatgpt' }, 'ChatGPT'), h('option', { value: 'claude' }, 'Claude'))),
+      settingRow('Log in', 'Opens the site inside Glance. Log in once, then close the window. Email login is the most reliable.',
+        h('button', { class: 'btn', onClick: () => glance.send('login') }, 'Log in…')),
+      settingRow('Chat link', 'Paste the chat URL (or its ID) that Glance should post into.',
+        h('input', { type: 'text', style: 'width:340px', value: S.chatId, placeholder: 'https://chatgpt.com/c/…', onChange: (e) => patch({ chatId: e.target.value }) }))],
+    shortcuts: () => [h('h1', null, 'Keyboard shortcuts'),
+      h('p', { class: 'sub' }, 'Glance works with these easy to remember commands. Click any of the keybinds to edit.'),
+      SHORTCUTS.map(([key, label]) => settingRow(label, null, h('button', {
+        class: `kbd${recording === key ? ' recording' : ''}`, title: 'Type shortcut / click 2x to reset',
+        onClick: (e) => { if (e.detail === 1) startRecording(key); },
+        onDblclick: () => { stopRecording(); patch({ shortcuts: { ...S.shortcuts, [key]: DEFAULT_SHORTCUTS[key] } }); },
+      }, recording === key ? 'Type shortcut…' : pretty(S.shortcuts[key]))))],
+    audio: audioPage,
+  };
+
+  async function sessionDetail(id) {
+    const s = await glance.invoke('get-session', id);
+    if (!s) { detailId = null; return PAGES.sessions(); }
+    const notes = h('div', { class: 'pre' }, s.notes?.text ?? h('span', { class: 'meta' }, 'No notes yet.'));
+    const gen = h('button', { class: 'btn', onClick: async () => {
+      gen.disabled = true; gen.textContent = 'Generating…';
+      try { notes.replaceChildren((await glance.invoke('generate-notes', id)).text); }
+      catch (e) { notes.replaceChildren(h('span', { class: 'meta' }, e.message.replace(/^.*?Error: /, ''))); }
+      gen.disabled = false; gen.textContent = 'Generate notes';
+    } }, 'Generate notes');
+    const qa = s.messages.filter((m) => m.role === 'user').map((u) => {
+      const a = s.messages[s.messages.indexOf(u) + 1];
+      return h('div', null, h('div', { class: 'q' }, u.display), h('div', { class: 'a' }, a?.text || a?.error || ''));
+    });
+    return [h('button', { class: 'btn', onClick: () => { detailId = null; render(); } }, '← Back'),
+      h('h1', { style: 'margin-top:14px' }, fmtDate(s.createdAt)),
+      h('p', { class: 'sub' }, `${fmtDur(s.endedAt - s.createdAt)} · ${s.modeName}`),
+      h('h2', null, 'Notes'), h('div', { class: 'card' }, h('div', { style: 'margin-bottom:8px' }, gen,
+        h('span', { class: 'meta' }, '  Uses the mode’s notes template; posts the transcript to your connected chat.')), notes),
+      h('h2', null, 'Chat'), h('div', { class: 'card qa' }, qa.length ? qa : h('span', { class: 'meta' }, 'No questions asked.')),
+      h('h2', null, 'Transcript'), h('div', { class: 'card transcript' }, s.transcript.length
+        ? s.transcript.map((l) => h('div', null, h('b', null, l.role === 'me' ? 'Me: ' : 'Them: '), l.text)) : h('span', { class: 'meta' }, 'No transcript.')),
+      h('button', { class: 'btn danger', style: 'margin-top:16px', onClick: async () => { await glance.invoke('delete-session', id); detailId = null; render(); } }, 'Delete session')];
+  }
+
+  // ---------- modes
+  const saveModes = (modes) => patch({ modes });
+  function updateMode(id, change) {
+    saveModes(S.modes.map((m) => (m.id === id ? { ...m, ...change, updatedAt: Date.now() } : m)));
+  }
+  function createMode(t) {
+    const m = { id: crypto.randomUUID(), name: t?.name ?? '', prompt: t?.prompt ?? '', files: [], updatedAt: Date.now(),
+      sections: (t?.sections ?? []).map(([title, prompt]) => ({ title, prompt })) };
+    editModeId = m.id;
+    saveModes([...S.modes, m]);
+  }
+  let debounce;
+  const typed = (fn) => (e) => { clearTimeout(debounce); const v = e.target.value; debounce = setTimeout(() => fn(v), 300); };
+
+  function modesPage() {
+    const mode = S.modes.find((m) => m.id === editModeId);
+    const aside = h('aside', null,
+      h('button', { 'aria-current': String(editModeId === null), onClick: () => { editModeId = null; render(); } }, 'General', !S.activeModeId && ' ✓'),
+      S.modes.map((m) => h('button', { 'aria-current': String(m.id === editModeId), onClick: () => { editModeId = m.id; render(); } }, m.name || 'Untitled Mode', S.activeModeId === m.id && ' ✓')),
+      h('button', { class: 'btn', style: 'margin-top:8px', onClick: () => { editModeId = 'new'; render(); } }, '+ New Mode'));
+
+    let body;
+    if (editModeId === 'new') {
+      body = [h('h2', { style: 'margin-top:0' }, 'New Mode'), h('p', { class: 'sub' }, 'Get started by selecting a template or start from an empty mode.'),
+        h('div', { class: 'grid' }, h('div', { class: 'card template', onClick: () => createMode() }, h('b', null, 'Empty mode'), h('div', { class: 'meta' }, 'Start from scratch.')),
+          TEMPLATES.map((t) => h('div', { class: 'card template', onClick: () => createMode(t) }, h('b', null, t.name), h('div', { class: 'meta' }, t.description))))];
+    } else if (!mode) {
+      body = [h('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, h('h2', { style: 'margin:0;font-size:24px' }, 'General'),
+        !S.activeModeId ? h('span', { class: 'badge' }, 'Active') : h('button', { class: 'btn', onClick: () => patch({ activeModeId: null }) }, 'Set active')),
+        h('h2', null, 'Real-time prompt'), h('div', { class: 'card meta' }, 'Autofilled by Glance'),
+        h('h2', null, 'Notes template'), h('div', { class: 'card meta' }, 'Autofilled by Glance')];
+    } else {
+      body = [
+        h('div', { style: 'display:flex;gap:10px;align-items:center' },
+          h('input', { type: 'text', value: mode.name, placeholder: 'Mode name', style: 'flex:1;font-size:20px', onInput: typed((v) => updateMode(mode.id, { name: v })) }),
+          S.activeModeId === mode.id ? h('span', { class: 'badge' }, 'Active') : h('button', { class: 'btn primary', onClick: () => patch({ activeModeId: mode.id }) }, 'Set Active')),
+        S.activeModeId !== mode.id && h('p', { class: 'meta' }, 'Set this mode to active to start using it in Glance.'),
+        h('h2', null, 'Real-time prompt'), h('p', { class: 'meta' }, 'Tell Glance how to respond during the conversation.'),
+        h('textarea', { value: mode.prompt, onInput: typed((v) => updateMode(mode.id, { prompt: v })) }),
+        h('h2', null, 'Notes template'), h('p', { class: 'meta' }, 'Sections Glance fills in when it writes notes for a session.'),
+        mode.sections.map((sec, i) => h('div', { class: 'section' },
+          h('input', { type: 'text', value: sec.title, placeholder: 'Section title', onInput: typed((v) => updateMode(mode.id, { sections: mode.sections.map((x, j) => (j === i ? { ...x, title: v } : x)) })) }),
+          h('input', { type: 'text', value: sec.prompt, placeholder: 'What goes in this section', onInput: typed((v) => updateMode(mode.id, { sections: mode.sections.map((x, j) => (j === i ? { ...x, prompt: v } : x)) })) }),
+          h('button', { class: 'btn', 'aria-label': 'Delete section', onClick: () => updateMode(mode.id, { sections: mode.sections.filter((_, j) => j !== i) }) }, '✕'))),
+        h('button', { class: 'btn', onClick: () => updateMode(mode.id, { sections: [...mode.sections, { title: '', prompt: '' }] }) }, '+ Add section'),
+        h('h2', null, 'Reference files'), h('p', { class: 'meta' }, 'Add text files (notes, resume, job description, code) as real-time context. Up to 20 MB in total.'),
+        (mode.files ?? []).map((f, i) => h('div', { class: 'row' }, h('div', { class: 'text' }, f.name, h('small', null, `${f.text.length.toLocaleString()} characters`)),
+          h('button', { class: 'btn', onClick: () => updateMode(mode.id, { files: mode.files.filter((_, j) => j !== i) }) }, 'Remove'))),
+        h('input', { type: 'file', multiple: true, accept: '.txt,.md,.markdown,.csv,.json,.js,.ts,.py,.java,.c,.cpp,.cs,.go,.rb,.html,.css,.sql,.yaml,.yml,.xml,.log',
+          onChange: async (e) => {
+            const added = await Promise.all([...e.target.files].map(async (f) => ({ name: f.name, text: await f.text() })));
+            const files = [...(mode.files ?? []), ...added];
+            if (files.reduce((n, f) => n + f.text.length, 0) > 20e6) return alertBox('Files are too large (20 MB total).');
+            updateMode(mode.id, { files });
+          } }),
+        h('div', { style: 'margin-top:24px' }, h('button', { class: 'btn danger', onClick: () => {
+          if (S.activeModeId === mode.id) patch({ activeModeId: null });
+          editModeId = null;
+          saveModes(S.modes.filter((m) => m.id !== mode.id));
+        } }, 'Delete Mode'))];
+    }
+    return [h('h1', null, 'Modes'), h('p', { class: 'sub' }, 'Modes let you tailor Glance with custom prompts, note templates, and reference files for different workflows.'),
+      h('div', { class: 'modes' }, aside, h('section', null, body))];
+  }
+  function alertBox(t) { const p = h('p', { class: 'meta', style: 'color:var(--danger)' }, t); document.getElementById('main').firstChild?.append(p); }
+
+  // ---------- audio
+  async function audioPage() {
+    const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
+    const meter = h('meter', { min: 0, max: 1, value: 0 });
+    const testBtn = h('button', { class: 'btn', onClick: () => (micTest ? stopMicTest() : startMicTest(meter, testBtn)) }, micTest ? 'Stop Testing' : 'Test Microphone');
+    return [h('h1', null, 'Audio Settings'), h('p', { class: 'sub' }, 'Test your audio input before you hop into a call.'),
+      settingRow('Microphone Source', null, h('select', { value: S.micDeviceId, onChange: (e) => patch({ micDeviceId: e.target.value }) },
+        h('option', { value: 'default' }, 'Default microphone'),
+        devices.map((d, i) => h('option', { value: d.deviceId }, d.label || `Microphone ${i + 1}`)))),
+      h('div', { class: 'card' }, h('div', { class: 'meta' }, 'Speak into your microphone to test the input level.'), meter, h('div', { style: 'margin-top:8px' }, testBtn)),
+      settingRow('Transcription language', S.session ? 'Select the language you speak in meetings. Note: cannot be changed mid-session.' : 'Select the language you speak in meetings.',
+        h('select', { value: S.transcriptionLanguage, disabled: !!S.session, onChange: (e) => patch({ transcriptionLanguage: e.target.value }) },
+          TRANSCRIPTION_LANGS.map(([v, l]) => h('option', { value: v }, l)))),
+      settingRow('Transcription accuracy', `Runs on this computer; audio never leaves it.${S.session ? ' Note: cannot be changed mid-session.' : ''}`,
+        h('select', { value: S.transcriptionQuality, disabled: !!S.session, onChange: (e) => patch({ transcriptionQuality: e.target.value }) },
+          h('option', { value: 'standard' }, 'Standard (fast, ~80 MB)'), h('option', { value: 'high' }, 'High (more accurate, ~250 MB)'))),
+      settingRow('Output language', 'Your preferred language for AI and meeting notes. Note: changing this mid-session decreases AI quality.',
+        h('select', { value: S.outputLanguage, onChange: (e) => patch({ outputLanguage: e.target.value }) }, OUTPUT_LANGS.map(([v, l]) => h('option', { value: v }, l)))),
+      h('div', { class: 'card', style: 'margin-top:16px' }, h('b', null, 'Dictating questions with Wispr Flow'),
+        h('div', { class: 'meta' }, 'Click the Glance question box, hold your Wispr Flow dictation key, speak, then press Enter (or 📷 to include your screen). ',
+          'Wispr types into whatever box has focus, so "Avoid stealing focus" must be off. Meeting audio itself is transcribed by Glance, since Wispr Flow’s developer API is a separate, invite-only service.'))];
+  }
+  async function startMicTest(meter, btn) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: S.micDeviceId !== 'default' ? { deviceId: { exact: S.micDeviceId } } : true });
+      const ctx = new AudioContext(), an = ctx.createAnalyser(), data = new Float32Array(1024);
+      ctx.createMediaStreamSource(stream).connect(an);
+      const tick = () => { an.getFloatTimeDomainData(data); meter.value = Math.min(1, Math.sqrt(data.reduce((s, v) => s + v * v, 0) / data.length) * 8); micTest.raf = requestAnimationFrame(tick); };
+      micTest = { stream, ctx };
+      btn.textContent = 'Stop Testing';
+      tick();
+    } catch (e) {
+      btn.after(h('div', { class: 'meta', style: 'color:var(--danger)' }, `Unable to access your microphone. ${e.message}`));
+    }
+  }
+  function stopMicTest() {
+    if (!micTest) return;
+    cancelAnimationFrame(micTest.raf);
+    micTest.stream.getTracks().forEach((t) => t.stop());
+    micTest.ctx.close();
+    micTest = null;
+    render();
+  }
+
+  // ---------- shortcut recording (global shortcuts are paused meanwhile, like the original)
+  const CODE = { ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Backslash: '\\', Enter: 'Enter', Space: 'Space', Slash: '/',
+    Comma: ',', Period: '.', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Minus: '-', Equal: '=', Backquote: '`', Tab: 'Tab',
+    Backspace: 'Backspace', Delete: 'Delete', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown' };
+  function accelerator(e) {
+    const key = CODE[e.code] ?? (/^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : /^Digit\d$/.test(e.code) ? e.code.slice(5) : /^F\d{1,2}$/.test(e.code) ? e.code : null);
+    const mods = [(e.ctrlKey || e.metaKey) && 'CommandOrControl', e.altKey && 'Alt', e.shiftKey && 'Shift'].filter(Boolean);
+    return key && mods.length ? [...mods, key].join('+') : null;
+  }
+  function startRecording(key) { recording = key; patch({ isRecordingShortcut: true }); render(); }
+  function stopRecording() { if (!recording) return; recording = null; patch({ isRecordingShortcut: false }); }
+  addEventListener('keydown', (e) => {
+    if (!recording) return;
+    e.preventDefault();
+    if (e.key === 'Escape') { stopRecording(); return render(); }
+    const acc = accelerator(e);
+    if (!acc) return;
+    const key = recording;
+    stopRecording();
+    patch({ shortcuts: { ...S.shortcuts, [key]: acc } });
+  });
+
+  // ---------- shell
+  let renderId = 0;
+  async function render() {
+    document.querySelectorAll('nav .link[data-page]').forEach((b) => b.setAttribute('aria-current', b.dataset.page === page ? 'page' : 'false'));
+    const listen = document.getElementById('listen');
+    listen.className = `btn listen ${S.session ? 'danger' : 'primary'}`;
+    listen.textContent = S.session ? '■ Stop Listening' : '● Start Listening';
+    document.getElementById('inactive').hidden = !S.showSessionInactivityModal;
+    const id = ++renderId;
+    const content = await PAGES[page]();
+    if (id !== renderId) return; // a newer render started meanwhile
+    const main = document.getElementById('main');
+    const top = main.scrollTop;
+    main.replaceChildren(h('div', null, content));
+    main.scrollTop = top;
+  }
+  const typingInPage = () => document.activeElement?.closest?.('main') && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+  function go(p) { if (p !== 'audio') stopMicTest(); stopRecording(); page = p; detailId = null; if (p === 'modes' && editModeId === 'new') editModeId = null; render(); }
+
+  document.querySelectorAll('nav .link[data-page]').forEach((b) => (b.onclick = () => go(b.dataset.page)));
+  document.getElementById('listen').onclick = () => glance.send(S.session ? 'end-session' : 'start-session');
+  document.getElementById('quit').onclick = () => glance.send('quit-app');
+  document.getElementById('inactiveEnd').onclick = () => glance.send('end-session');
+  document.getElementById('inactiveStay').onclick = () => patch({ showSessionInactivityModal: false });
+
+  glance.on('state', (s) => { S = s; if (!typingInPage() && !micTest) render(); else document.getElementById('inactive').hidden = !S.showSessionInactivityModal; });
+  glance.on('dashboard-navigate', go);
+  glance.on('sessions-changed', () => { if (page === 'sessions' && !detailId) render(); });
+  glance.getState().then((s) => { S = s; if (!S.chatId) page = 'ai'; render(); });
+</script>
+</body>
+</html>

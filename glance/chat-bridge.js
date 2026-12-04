@@ -54,7 +54,7 @@ function getWorker() {
   return worker;
 }
 
-async function send({ provider: p, chatId, text, image, onText = () => {} }) {
+async function sendNow({ provider: p, chatId, text, image, onUpdate = () => {} }) {
   const wc = getWorker().webContents;
   const js = (code) => wc.executeJavaScript(code, true);
   const $ = JSON.stringify;
@@ -92,18 +92,33 @@ async function send({ provider: p, chatId, text, image, onText = () => {} }) {
 
   await waitFor(() => js(`!!${newest}`), 60000, 'No reply appeared.');
 
-  const read = `(() => [${newest}?.innerText ?? null, !!document.querySelector(${$(p.busy)})])()`;
+  const read = `(() => { const r = ${newest}; return [r?.innerText ?? null, r?.innerHTML ?? '', !!document.querySelector(${$(p.busy)})]; })()`;
   const start = Date.now();
-  let last = '', changed = Date.now();
+  let last = '', lastHtml = '', changed = Date.now();
   for (;;) {
-    const [t, busy] = await js(read);
-    if (t !== null && t !== last) { last = t; changed = Date.now(); onText(t); }
+    if (cancelled) {
+      await js(`document.querySelector(${$(p.busy)})?.click()`).catch(() => {});
+      throw Object.assign(new Error('Cancelled'), { cancelled: true });
+    }
+    const [t, html, busy] = await js(read);
+    if (t !== null && t !== last) { last = t; lastHtml = html; changed = Date.now(); onUpdate({ text: t, html }); }
     // 2.5s of silence with no stop button = done (covers a stop-button selector that drifted).
-    else if (!busy && Date.now() - changed > 2500) return last;
+    else if (!busy && Date.now() - changed > 2500) return { text: last, html: lastHtml };
     if (Date.now() - start > 5 * 60000) throw new Error('Reply timed out.');
     await sleep(300);
   }
 }
+
+// One worker window, so requests run one at a time.
+let chain = Promise.resolve();
+let cancelled = false;
+function send(opts) {
+  const job = chain.then(() => { cancelled = false; return sendNow(opts); });
+  chain = job.catch(() => {});
+  return job;
+}
+// Stops the reply currently streaming (clicks the site's stop button).
+function cancel() { cancelled = true; }
 
 function login(p) {
   const w = new BrowserWindow({
@@ -115,4 +130,4 @@ function login(p) {
   w.on('closed', () => { worker?.destroy(); worker = null; });
 }
 
-module.exports = { PROVIDERS, send, login };
+module.exports = { PROVIDERS, send, cancel, login };
