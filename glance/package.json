@@ -1,0 +1,16 @@
+{
+  "name": "glance",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "electron test/run.js && electron test/asr.js && electron test/session.js"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  }
+}

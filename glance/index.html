@@ -1,0 +1,186 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Glance</title>
+<style>
+  html, body { margin: 0; background: transparent; color: #eee; font: 13px/1.45 system-ui, sans-serif; overflow: hidden; }
+  .card { margin: 6px; background: rgba(20, 20, 24, .85); border: 1px solid rgba(255, 255, 255, .12); border-radius: 12px; }
+  #bar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; -webkit-app-region: drag; }
+  #bar > * { -webkit-app-region: no-drag; }
+  input[type=text], select, button { background: rgba(255, 255, 255, .09); border: 0; border-radius: 8px; color: inherit; font: inherit; padding: 6px 10px; outline: none; }
+  input[type=text] { flex: 1; }
+  button { cursor: pointer; }
+  button:hover { background: rgba(255, 255, 255, .18); }
+  input:focus-visible, button:focus-visible, select:focus-visible { box-shadow: 0 0 0 2px #6aa9ff; }
+  #dot { width: 8px; height: 8px; border-radius: 50%; background: #3ecf8e; flex: none; }
+  #dot.busy { background: #f5a623; }
+  #settings { display: grid; gap: 8px; padding: 10px 12px; }
+  #settings label { display: flex; gap: 8px; align-items: center; }
+  #answer { padding: 10px 12px; max-height: 420px; overflow-y: auto; white-space: pre-wrap; user-select: text; }
+  #mic.live { background: #c9372c; }
+  #transcript { padding: 8px 12px; max-height: 120px; overflow-y: auto; font-size: 12px; color: #bbb; }
+  #transcript b { color: #eee; font-weight: 600; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="card" id="bar">
+  <span id="dot" role="status" aria-label="Ready"></span>
+  <input type="text" id="q" placeholder="Ask about your screen (Enter / Ctrl+Enter)" aria-label="Question">
+  <button id="ask">Ask</button>
+  <button id="mic" aria-label="Start listening (Ctrl+Shift+\)" aria-pressed="false">🎙</button>
+  <button id="gear" aria-label="Settings">⚙</button>
+  <button id="close" aria-label="Quit">✕</button>
+</div>
+<div class="card" id="settings" hidden>
+  <label>Service
+    <select id="provider"><option value="chatgpt">ChatGPT</option><option value="claude">Claude</option></select>
+    <button id="login">Log in…</button>
+  </label>
+  <label>Chat ID <input type="text" id="chatId" placeholder="Paste the chat URL or its ID"></label>
+  <label><input type="checkbox" id="invisible"> Hide from screen sharing / recording</label>
+  <label><input type="checkbox" id="screenshot"> Attach a screenshot to each question</label>
+</div>
+<div class="card" id="transcript" hidden></div>
+<div class="card" id="answer" aria-live="polite" hidden></div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const answer = $('answer');
+  let busy = false;
+
+  new ResizeObserver(() => api.resize(document.body.scrollHeight)).observe(document.body);
+
+  async function ask() {
+    if (busy) return;
+    busy = true;
+    $('dot').className = 'busy';
+    answer.hidden = false;
+    answer.textContent = 'Thinking…';
+    try {
+      await api.ask($('q').value);
+      $('q').value = '';
+    } catch (e) {
+      answer.textContent = '⚠ ' + e.message.replace(/^Error invoking remote method '[\w-]+': (Error: )?/, '');
+    } finally {
+      busy = false;
+      $('dot').className = '';
+    }
+  }
+
+  api.on('answer', (t) => { answer.textContent = t; answer.scrollTop = answer.scrollHeight; });
+  api.on('trigger-ask', ask);
+  api.on('clear', () => {
+    if (!stops) $('transcript').hidden = true;
+    $('transcript').textContent = '';
+    if (!busy) { answer.textContent = ''; answer.hidden = true; $('q').value = ''; }
+  });
+
+  // ---- Listening: mic = "me", system loopback = "them"; utterances are cut on pauses and sent to Whisper.
+  const RATE = 16000;
+  const LOUD = 0.01; // ponytail: fixed RMS speech gate; raise it if background noise gets transcribed.
+
+  function listen(stream, role) {
+    const ctx = new AudioContext({ sampleRate: RATE });
+    const src = ctx.createMediaStreamSource(stream);
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    let buf = [], len = 0, speech = false, quiet = 0;
+    const flush = () => {
+      if (speech && len > RATE * 0.5) {
+        const out = new Float32Array(len);
+        let o = 0;
+        for (const b of buf) { out.set(b, o); o += b.length; }
+        api.transcribe(role, out);
+      }
+      buf = []; len = 0; speech = false; quiet = 0;
+    };
+    node.onaudioprocess = (e) => {
+      const x = Float32Array.from(e.inputBuffer.getChannelData(0));
+      const loud = Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length) > LOUD;
+      if (!speech && !loud) { buf = [x]; len = x.length; return; } // keep ~250 ms lead-in
+      speech = true; buf.push(x); len += x.length;
+      quiet = loud ? 0 : quiet + x.length;
+      if (quiet > RATE * 0.7 || len > RATE * 15) flush();
+    };
+    src.connect(node);
+    node.connect(ctx.destination); // outputs silence; needed for the processor to run
+    return () => { flush(); node.disconnect(); src.disconnect(); ctx.close(); stream.getTracks().forEach((t) => t.stop()); };
+  }
+
+  let stops = null, starting = false;
+  const status = (msg) => { $('transcript').hidden = false; $('transcript').textContent = msg; };
+
+  async function toggleSession() {
+    if (starting) return;
+    if (stops) {
+      stops.forEach((stop) => stop());
+      stops = null;
+      setLive(false);
+      return;
+    }
+    starting = true;
+    try {
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      stops = [listen(mic, 'me')];
+      setLive(true);
+      try {
+        const sys = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        sys.getVideoTracks().forEach((t) => t.stop());
+        if (sys.getAudioTracks().length) stops.push(listen(sys, 'them'));
+        else status('No system audio track: only your mic is transcribed.');
+      } catch (e) {
+        status(`System audio unavailable (${e.message}): only your mic is transcribed.`);
+      }
+    } catch (e) {
+      status(`Microphone unavailable: ${e.message}`);
+    } finally {
+      starting = false;
+    }
+  }
+
+  function setLive(on) {
+    $('mic').classList.toggle('live', on);
+    $('mic').setAttribute('aria-pressed', on);
+    $('mic').setAttribute('aria-label', on ? 'Stop listening (Ctrl+Shift+\\)' : 'Start listening (Ctrl+Shift+\\)');
+    api.session(on);
+  }
+
+  api.on('transcript-status', status);
+  api.on('transcript', (lines) => {
+    const box = $('transcript');
+    box.hidden = false;
+    box.replaceChildren(...lines.map((l) => {
+      const row = document.createElement('div');
+      const who = document.createElement('b');
+      who.textContent = l.role === 'me' ? 'Me: ' : 'Them: ';
+      row.append(who, l.text);
+      return row;
+    }));
+    box.scrollTop = box.scrollHeight;
+  });
+  $('mic').onclick = toggleSession;
+  api.on('scroll', (dy) => answer.scrollBy({ top: dy, behavior: 'smooth' }));
+
+  $('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') ask(); });
+  $('ask').onclick = ask;
+  $('gear').onclick = () => { $('settings').hidden = !$('settings').hidden; };
+  $('close').onclick = () => api.quit();
+  $('login').onclick = () => api.login();
+
+  const fields = ['provider', 'chatId', 'invisible', 'screenshot'];
+  const value = (el) => (el.type === 'checkbox' ? el.checked : el.value);
+  api.getSettings().then((s) => {
+    for (const f of fields) $(f)[$(f).type === 'checkbox' ? 'checked' : 'value'] = s[f];
+    if (!s.chatId) $('settings').hidden = false;
+  });
+  for (const f of fields) {
+    $(f).addEventListener('change', async () => {
+      const s = await api.saveSettings({ [f]: value($(f)) });
+      $('chatId').value = s.chatId;
+    });
+  }
+</script>
+</body>
+</html>

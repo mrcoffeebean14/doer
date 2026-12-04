@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Mimics the ChatGPT composer DOM the bridge relies on. -->
+<div id="log"></div>
+<div id="prompt-textarea" contenteditable="true"></div>
+<button id="composer-submit-button" disabled>Send</button>
+<script>
+  const box = document.getElementById('prompt-textarea');
+  const btn = document.getElementById('composer-submit-button');
+  let files = 0;
+  box.addEventListener('paste', (e) => { files += e.clipboardData.files.length; e.preventDefault(); });
+  box.addEventListener('input', () => { btn.disabled = !box.textContent.trim(); });
+  btn.onclick = () => {
+    const q = box.textContent;
+    box.textContent = '';
+    btn.disabled = true;
+    const msg = document.createElement('div');
+    msg.dataset.messageAuthorRole = 'assistant';
+    document.getElementById('log').append(msg);
+    const stop = document.createElement('button');
+    stop.dataset.testid = 'stop-button';
+    document.body.append(stop);
+    const words = `files=${files} you said: ${q}`.split(' ');
+    let i = 0;
+    const t = setInterval(() => {
+      msg.innerText += (i ? ' ' : '') + words[i++];
+      if (i === words.length) { clearInterval(t); stop.remove(); }
+    }, 100);
+  };
+</script>
