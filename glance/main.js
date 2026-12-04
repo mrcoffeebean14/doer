@@ -8,6 +8,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const bridge = require('./chat-bridge');
 const transcriber = require('./transcriber');
+const vad = require('./vad');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 
@@ -38,10 +39,11 @@ const PERSISTED = {
   // 'on-demand': a screenshot goes out only with the 📷 button / askWithScreen shortcut. 'always': with every question.
   screenshotMode: 'on-demand', smartMode: false, shortcuts: DEFAULT_SHORTCUTS, theme: 'system', openAtLogin: false,
   transcriptionLanguage: 'en-US', transcriptionQuality: 'standard', outputLanguage: 'en-US', micDeviceId: 'default',
+  micProcessing: true, // Chromium echo cancellation / noise suppression / auto gain on the mic (the original records raw)
   modes: [], activeModeId: null,
 };
 const RUNTIME = {
-  appVersion: app.getVersion(),
+  appVersion: app.getVersion(), defaultShortcuts: DEFAULT_SHORTCUTS,
   showChat: true, showDashboard: true, dashboardFocusCount: 0,
   chatWindowIsExpanded: false, isChatMoreMenuOpen: false, isChatModesMenuOpen: false,
   isChatRunning: false, isRecordingShortcut: false, isCapturingScreenshot: false,
@@ -261,19 +263,50 @@ function startSession() {
     },
     showChat: true, chatWindowIsExpanded: false,
   });
+  startSegmenters(state.session);
   // userGesture=true: getDisplayMedia (system audio) needs a user activation.
   chat.webContents.executeJavaScript('startCapture()', true);
-  patch({ transcriberStatus: 'Loading speech model (first time downloads it)…' });
-  transcriber.load(MODELS_DIR, state.transcriptionLanguage, state.transcriptionQuality)
+  patch({ transcriberStatus: 'Loading speech models (first time downloads them)…' });
+  Promise.all([transcriber.load(MODELS_DIR, state.transcriptionLanguage, state.transcriptionQuality), vad.loadVad(MODELS_DIR)])
     .then(() => patch({ transcriberStatus: null }))
     .catch((e) => patch({ transcriberStatus: `Speech model failed: ${e.message}` }));
   bumpActivity();
+}
+
+// ---------------------------------------------------------------- audio → sentences → transcript
+let segmenters = null;      // { me, them }: raw audio in, finished sentences out
+const inflight = new Set(); // transcriptions not finished yet
+
+function startSegmenters(s) {
+  segmenters = Object.fromEntries(['me', 'them'].map((role) => [role, vad.createSegmenter(MODELS_DIR, {
+    onSpeaking: (on) => send(chat, 'voice-activity', { role, on }),
+    onSegment: (audio) => {
+      const job = transcriber.transcribe(MODELS_DIR, audio, s.language, s.quality)
+        .then((text) => {
+          if (!text || state.session?.id !== s.id) return;
+          patch({ session: { ...state.session, transcript: [...state.session.transcript, { role, text, createdAt: Date.now() }] } });
+          bumpActivity();
+        })
+        .catch((e) => patch({ transcriberStatus: `Transcription failed: ${e.message}` }))
+        .finally(() => inflight.delete(job));
+      inflight.add(job);
+    },
+  })]));
+}
+
+// When you ask, end the sentence being spoken right now and wait for pending transcriptions, so the
+// question includes the latest words (the original uploads that unfinished audio for the same reason).
+async function catchUpAudio() {
+  if (!segmenters) return;
+  await Promise.all(Object.values(segmenters).map((s) => s.flush()));
+  await Promise.race([Promise.all(inflight), new Promise((r) => setTimeout(r, 8000))]);
 }
 
 function endSession() {
   const s = state.session;
   if (!s) return;
   chat.webContents.executeJavaScript('stopCapture()', true);
+  segmenters = null;
   fs.mkdirSync(SESSIONS_DIR, { recursive: true });
   const mode = state.modes.find((m) => m.id === s.modeId);
   fs.writeFileSync(path.join(SESSIONS_DIR, `${s.id}.json`), JSON.stringify({
@@ -282,7 +315,6 @@ function endSession() {
   }, null, 2));
   clearTimeout(inactivityTimer);
   patch({ session: null });
-  send(dashboard, 'sessions-changed');
 }
 
 // ---------------------------------------------------------------- chat
@@ -332,18 +364,20 @@ async function ask({ text, display, withScreen = false }) {
   if (running) { pending = { text, display, withScreen }; bridge.cancel(); return; } // newest question wins, like the original
   bumpActivity();
   withScreen ||= state.screenshotMode === 'always';
-  const since = [...messages].reverse().find((m) => m.role === 'user')?.transcriptUpTo ?? 0;
-  const { body, upTo } = buildMessage(text, since, withScreen);
-  const user = { id: crypto.randomUUID(), role: 'user', text, display: display || text, withScreen, transcriptUpTo: upTo };
+  const since = messages.findLast((m) => m.role === 'user')?.transcriptUpTo ?? 0;
+  const user = { id: crypto.randomUUID(), role: 'user', text, display: display || text, withScreen };
   const reply = { id: crypto.randomUUID(), role: 'assistant', text: '', html: '', status: 'running' };
   messages.push(user, reply);
   running = reply;
   patch({ isChatRunning: true });
+  emitMessages();
   try {
     if (!state.chatId) throw new Error(`No chat connected. Open ${PRODUCT} settings → AI chat and paste a chat link.`);
-    const image = withScreen ? await screenshot() : null;
-    if (image) user.screenshot = image.resize({ width: 480 }).toDataURL();
-    emitMessages();
+    const image = withScreen ? await screenshot() : null; // the screen as it is when you ask
+    if (image) { user.screenshot = image.resize({ width: 480 }).toDataURL(); emitMessages(); }
+    await catchUpAudio();
+    const { body, upTo } = buildMessage(text, since, withScreen);
+    user.transcriptUpTo = upTo;
     const r = await bridge.send({
       provider: bridge.PROVIDERS[state.provider], chatId: state.chatId, text: body, image,
       onUpdate: (u) => { Object.assign(reply, u); send(chat, 'chat-update', reply); },
@@ -426,17 +460,20 @@ ipcMain.on('open-dashboard', (_e, page) => {
 });
 ipcMain.on('start-session', startSession);
 ipcMain.on('end-session', endSession);
-ipcMain.handle('transcribe', async (_e, role, audio) => {
-  const s = state.session;
-  if (!s) return;
-  const text = await transcriber.transcribe(MODELS_DIR, audio, s.language, s.quality).catch((e) => {
-    patch({ transcriberStatus: `Transcription failed: ${e.message}` });
-    return '';
+ipcMain.on('audio-chunk', (_e, { role, data }) => segmenters?.[role]?.push(data));
+
+// Audio settings → Test Microphone: the same speech detection + Whisper a session uses, reported live.
+let micTest = null;
+ipcMain.on('mic-test', (_e, on) => {
+  if (!on) { micTest?.flush(); micTest = null; return; }
+  micTest = vad.createSegmenter(MODELS_DIR, {
+    onSpeaking: (speaking) => send(dashboard, 'mic-test-speaking', speaking),
+    onSegment: (audio) => transcriber.transcribe(MODELS_DIR, audio, state.transcriptionLanguage, state.transcriptionQuality)
+      .then((t) => send(dashboard, 'mic-test-heard', t || '(speech detected, but no words recognised)'))
+      .catch((e) => send(dashboard, 'mic-test-heard', `Transcription failed: ${e.message}`)),
   });
-  if (!text || state.session?.id !== s.id) return;
-  patch({ session: { ...state.session, transcript: [...state.session.transcript, { role, text, createdAt: Date.now() }] } });
-  bumpActivity();
 });
+ipcMain.on('mic-test-chunk', (_e, data) => micTest?.push(data));
 ipcMain.on('login', () => bridge.login(bridge.PROVIDERS[state.provider]));
 ipcMain.handle('list-sessions', () => {
   if (!fs.existsSync(SESSIONS_DIR)) return [];

@@ -6,9 +6,5 @@ contextBridge.exposeInMainWorld('glance', {
   patch: (p) => ipcRenderer.invoke('patch-state', p),
   send: (channel, arg) => ipcRenderer.send(channel, arg),
   invoke: (channel, ...args) => ipcRenderer.invoke(channel, ...args),
-  on: (channel, fn) => {
-    const h = (_e, v) => fn(v);
-    ipcRenderer.on(channel, h);
-    return () => ipcRenderer.off(channel, h);
-  },
+  on: (channel, fn) => ipcRenderer.on(channel, (_e, v) => fn(v)),
 });

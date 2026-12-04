@@ -144,9 +144,6 @@
     ['moveLeft', 'Move the window position left'], ['moveRight', 'Move the window position right'],
     ['scrollUp', 'Scroll the response window up'], ['scrollDown', 'Scroll the response window down'],
   ];
-  const DEFAULT_SHORTCUTS = { toggleVisibility: 'CommandOrControl+\\', ask: 'CommandOrControl+Enter', askWithScreen: 'CommandOrControl+Shift+Enter', clear: 'CommandOrControl+R', toggleSession: 'CommandOrControl+Shift+\\',
-    moveUp: 'CommandOrControl+Up', moveDown: 'CommandOrControl+Down', moveLeft: 'CommandOrControl+Left', moveRight: 'CommandOrControl+Right',
-    scrollUp: 'CommandOrControl+Shift+Up', scrollDown: 'CommandOrControl+Shift+Down' };
   const pretty = (acc) => acc.replace('CommandOrControl', glance.platform === 'darwin' ? '⌘' : 'Ctrl');
 
   // ---------- pages
@@ -195,7 +192,7 @@
       SHORTCUTS.map(([key, label]) => settingRow(label, null, h('button', {
         class: `kbd${recording === key ? ' recording' : ''}`, title: 'Type shortcut / click 2x to reset',
         onClick: (e) => { if (e.detail === 1) startRecording(key); },
-        onDblclick: () => { stopRecording(); patch({ shortcuts: { ...S.shortcuts, [key]: DEFAULT_SHORTCUTS[key] } }); },
+        onDblclick: () => { stopRecording(); patch({ shortcuts: { ...S.shortcuts, [key]: S.defaultShortcuts[key] } }); },
       }, recording === key ? 'Type shortcut…' : pretty(S.shortcuts[key]))))],
     audio: audioPage,
   };
@@ -277,7 +274,7 @@
           onChange: async (e) => {
             const added = await Promise.all([...e.target.files].map(async (f) => ({ name: f.name, text: await f.text() })));
             const files = [...(mode.files ?? []), ...added];
-            if (files.reduce((n, f) => n + f.text.length, 0) > 20e6) return alertBox('Files are too large (20 MB total).');
+            if (files.reduce((n, f) => n + f.text.length, 0) > 20e6) return e.target.after(h('p', { class: 'meta', style: 'color:var(--danger)' }, 'Files are too large (20 MB total).'));
             updateMode(mode.id, { files });
           } }),
         h('div', { style: 'margin-top:24px' }, h('button', { class: 'btn danger', onClick: () => {
@@ -289,18 +286,28 @@
     return [h('h1', null, 'Modes'), h('p', { class: 'sub' }, 'Modes let you tailor Glance with custom prompts, note templates, and reference files for different workflows.'),
       h('div', { class: 'modes' }, aside, h('section', null, body))];
   }
-  function alertBox(t) { const p = h('p', { class: 'meta', style: 'color:var(--danger)' }, t); document.getElementById('main').firstChild?.append(p); }
 
   // ---------- audio
   async function audioPage() {
     const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
     const meter = h('meter', { min: 0, max: 1, value: 0 });
-    const testBtn = h('button', { class: 'btn', onClick: () => (micTest ? stopMicTest() : startMicTest(meter, testBtn)) }, micTest ? 'Stop Testing' : 'Test Microphone');
+    const testBtn = h('button', { class: 'btn', onClick: () => {
+      if (!micTest) return startMicTest(meter, testBtn);
+      stopMicTest(); // keep the results on screen
+      testBtn.textContent = 'Test Microphone';
+      meter.value = 0;
+    } }, micTest ? 'Stop Testing' : 'Test Microphone');
     return [h('h1', null, 'Audio Settings'), h('p', { class: 'sub' }, 'Test your audio input before you hop into a call.'),
       settingRow('Microphone Source', null, h('select', { value: S.micDeviceId, onChange: (e) => patch({ micDeviceId: e.target.value }) },
         h('option', { value: 'default' }, 'Default microphone'),
         devices.map((d, i) => h('option', { value: d.deviceId }, d.label || `Microphone ${i + 1}`)))),
-      h('div', { class: 'card' }, h('div', { class: 'meta' }, 'Speak into your microphone to test the input level.'), meter, h('div', { style: 'margin-top:8px' }, testBtn)),
+      settingRow('Voice processing', 'Echo cancellation, noise suppression and auto gain on your mic. If your voice is missing from the transcript, turn this off (the mic is then recorded raw) and wear headphones so the other person isn’t picked up as you. Applies to the next session.',
+        sw(S.micProcessing, () => patch({ micProcessing: !S.micProcessing }), 'Voice processing')),
+      h('div', { class: 'card' },
+        h('div', { class: 'meta' }, 'Click Test Microphone and say a full sentence. "Speech detected" should light up and your words should appear below — this is exactly what a session hears.'),
+        meter,
+        h('div', { style: 'margin-top:8px;display:flex;gap:12px;align-items:center' }, testBtn, h('span', { id: 'micSpeech', class: 'meta' }, '○ No speech')),
+        h('div', { id: 'micHeard', class: 'transcript', style: 'margin-top:8px' })),
       settingRow('Transcription language', S.session ? 'Select the language you speak in meetings. Note: cannot be changed mid-session.' : 'Select the language you speak in meetings.',
         h('select', { value: S.transcriptionLanguage, disabled: !!S.session, onChange: (e) => patch({ transcriptionLanguage: e.target.value }) },
           TRANSCRIPTION_LANGS.map(([v, l]) => h('option', { value: v }, l)))),
@@ -313,27 +320,41 @@
         h('div', { class: 'meta' }, 'Click the Glance question box, hold your Wispr Flow dictation key, speak, then press Enter (or 📷 to include your screen). ',
           'Wispr types into whatever box has focus, so "Avoid stealing focus" must be off. Meeting audio itself is transcribed by Glance, since Wispr Flow’s developer API is a separate, invite-only service.'))];
   }
+  // Same mic settings and same pipeline (speech detection + Whisper in the main process) as a session.
   async function startMicTest(meter, btn) {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: S.micDeviceId !== 'default' ? { deviceId: { exact: S.micDeviceId } } : true });
-      const ctx = new AudioContext(), an = ctx.createAnalyser(), data = new Float32Array(1024);
-      ctx.createMediaStreamSource(stream).connect(an);
-      const tick = () => { an.getFloatTimeDomainData(data); meter.value = Math.min(1, Math.sqrt(data.reduce((s, v) => s + v * v, 0) / data.length) * 8); micTest.raf = requestAnimationFrame(tick); };
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: {
+        deviceId: S.micDeviceId !== 'default' ? { exact: S.micDeviceId } : undefined,
+        echoCancellation: S.micProcessing, noiseSuppression: S.micProcessing, autoGainControl: S.micProcessing,
+      } });
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      const src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1);
+      node.onaudioprocess = (e) => {
+        const d = Float32Array.from(e.inputBuffer.getChannelData(0));
+        meter.value = Math.min(1, Math.sqrt(d.reduce((s, v) => s + v * v, 0) / d.length) * 8);
+        glance.send('mic-test-chunk', d);
+      };
+      src.connect(node);
+      node.connect(ctx.destination);
+      glance.send('mic-test', true);
       micTest = { stream, ctx };
       btn.textContent = 'Stop Testing';
-      tick();
     } catch (e) {
       btn.after(h('div', { class: 'meta', style: 'color:var(--danger)' }, `Unable to access your microphone. ${e.message}`));
     }
   }
   function stopMicTest() {
     if (!micTest) return;
-    cancelAnimationFrame(micTest.raf);
+    glance.send('mic-test', false);
     micTest.stream.getTracks().forEach((t) => t.stop());
     micTest.ctx.close();
     micTest = null;
-    render();
   }
+  glance.on('mic-test-speaking', (on) => {
+    const el = document.getElementById('micSpeech');
+    if (el) { el.textContent = on ? '● Speech detected' : '○ No speech'; el.style.color = on ? '#16a34a' : ''; }
+  });
+  glance.on('mic-test-heard', (text) => document.getElementById('micHeard')?.append(h('div', null, h('b', null, 'Heard: '), text)));
 
   // ---------- shortcut recording (global shortcuts are paused meanwhile, like the original)
   const CODE = { ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Backslash: '\\', Enter: 'Enter', Space: 'Space', Slash: '/',
@@ -384,7 +405,6 @@
 
   glance.on('state', (s) => { S = s; if (!typingInPage() && !micTest) render(); else document.getElementById('inactive').hidden = !S.showSessionInactivityModal; });
   glance.on('dashboard-navigate', go);
-  glance.on('sessions-changed', () => { if (page === 'sessions' && !detailId) render(); });
   glance.getState().then((s) => { S = s; if (!S.chatId) page = 'ai'; render(); });
 </script>
 </body>

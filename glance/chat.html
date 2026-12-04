@@ -132,10 +132,9 @@
   const pretty = (acc) => acc.replace('CommandOrControl', glance.platform === 'darwin' ? '⌘' : 'Ctrl')
     .replace('Up', '↑').replace('Down', '↓').replace('Left', '←').replace('Right', '→');
   const kbds = (acc) => pretty(acc).split('+').map((k) => `<kbd>${k === '' ? '+' : k}</kbd>`).join('');
-  const DEF = { moveUp: 'CommandOrControl+Up', moveDown: 'CommandOrControl+Down', moveLeft: 'CommandOrControl+Left', moveRight: 'CommandOrControl+Right',
-                scrollUp: 'CommandOrControl+Shift+Up', scrollDown: 'CommandOrControl+Shift+Down' };
-  const moveLabel = (s) => ['moveUp', 'moveDown', 'moveLeft', 'moveRight'].every((k) => s[k] === DEF[k]) ? 'Ctrl+←↑→↓' : 'Custom';
-  const scrollLabel = (s) => s.scrollUp === DEF.scrollUp && s.scrollDown === DEF.scrollDown ? 'Ctrl+Shift+↑↓' : 'Custom';
+  const isDefault = (keys) => keys.every((k) => S.shortcuts[k] === S.defaultShortcuts[k]);
+  const moveLabel = () => (isDefault(['moveUp', 'moveDown', 'moveLeft', 'moveRight']) ? 'Ctrl+←↑→↓' : 'Custom');
+  const scrollLabel = () => (isDefault(['scrollUp', 'scrollDown']) ? 'Ctrl+Shift+↑↓' : 'Custom');
 
   // ---------- safe rendering of the site's formatted reply (allowlisted tags, no attributes)
   const KEEP = new Set('P BR STRONG B EM I U S DEL CODE PRE UL OL LI H1 H2 H3 H4 H5 H6 BLOCKQUOTE TABLE THEAD TBODY TR TH TD HR SUP SUB'.split(' '));
@@ -301,8 +300,8 @@
       ...row({ label: 'Ask with screenshot', keys: pretty(s.askWithScreen), onClick: () => openSettings('shortcuts') }),
       ...row({ label: 'Clear chat', keys: pretty(s.clear), onClick: () => openSettings('shortcuts') }),
       ...row({ label: S.session ? 'Stop session' : 'Start session', keys: pretty(s.toggleSession), onClick: () => openSettings('shortcuts') }),
-      ...row({ label: 'Move Glance', keys: moveLabel(s), onClick: () => openSettings('shortcuts') }),
-      ...row({ label: 'Scroll Chat', keys: scrollLabel(s), onClick: () => openSettings('shortcuts') }),
+      ...row({ label: 'Move Glance', keys: moveLabel(), onClick: () => openSettings('shortcuts') }),
+      ...row({ label: 'Scroll Chat', keys: scrollLabel(), onClick: () => openSettings('shortcuts') }),
       el('hr'),
       ...row({ label: 'Undetectability', checked: S.isInvisible, onClick: () => glance.patch({ isInvisible: !S.isInvisible }) }),
       ...(S.isInvisible && glance.platform !== 'darwin' ? row({
@@ -380,44 +379,20 @@
   };
   new ResizeObserver(reportHeight).observe($('thread'));
 
-  // ---------- listening: mic = "me", system loopback = "them"; utterances cut on pauses, sent to Whisper
-  const RATE = 16000;
-  const MIN_LOUD = 0.003; // quietest level that can count as speech (laptop mics with noise suppression are quiet)
+  // ---------- listening: mic = "me", system loopback = "them". Raw 16 kHz audio goes to the main process,
+  // which finds the sentences (Silero VAD) and transcribes them.
   let stops = [];
 
   function listen(stream, role) {
-    const ctx = new AudioContext({ sampleRate: RATE });
+    const ctx = new AudioContext({ sampleRate: 16000 });
     const src = ctx.createMediaStreamSource(stream);
     const node = ctx.createScriptProcessor(4096, 1, 1);
-    let buf = [], len = 0, speech = false, quiet = 0;
-    // ponytail: speech = 3x the background level, which follows the room slowly (fast down, slow up). Fine for
-    // meetings; a real VAD model (Silero) is the upgrade if music or constant noise gets transcribed.
-    let floor = MIN_LOUD / 3;
-    const setVad = (on) => { if (vad[role] !== on) { vad[role] = on; renderControls(); } };
-    const flush = () => {
-      if (speech && len > RATE * 0.5) {
-        const out = new Float32Array(len);
-        let o = 0;
-        for (const b of buf) { out.set(b, o); o += b.length; }
-        glance.invoke('transcribe', role, out);
-      }
-      buf = []; len = 0; speech = false; quiet = 0;
-    };
-    node.onaudioprocess = (e) => {
-      const x = Float32Array.from(e.inputBuffer.getChannelData(0));
-      const rms = Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length);
-      floor = rms < floor ? floor * 0.7 + rms * 0.3 : floor * 0.98 + rms * 0.02;
-      const loud = rms > Math.max(MIN_LOUD, floor * 3);
-      setVad(loud);
-      if (!speech && !loud) { buf = [x]; len = x.length; return; } // keep ~250 ms lead-in
-      speech = true; buf.push(x); len += x.length;
-      quiet = loud ? 0 : quiet + x.length;
-      if (quiet > RATE * 0.7 || len > RATE * 15) flush();
-    };
+    node.onaudioprocess = (e) => glance.send('audio-chunk', { role, data: Float32Array.from(e.inputBuffer.getChannelData(0)) });
     src.connect(node);
     node.connect(ctx.destination); // outputs silence; needed for the processor to run
-    return () => { flush(); setVad(false); node.disconnect(); src.disconnect(); ctx.close(); stream.getTracks().forEach((t) => t.stop()); };
+    return () => { node.disconnect(); src.disconnect(); ctx.close(); stream.getTracks().forEach((t) => t.stop()); };
   }
+  glance.on('voice-activity', ({ role, on }) => { vad[role] = on; renderControls(); });
 
   // Called by the main process (with a user gesture) when a session starts/ends.
   async function startCapture() {
@@ -427,7 +402,7 @@
     try {
       const mic = await navigator.mediaDevices.getUserMedia({ audio: {
         deviceId: s.micDeviceId && s.micDeviceId !== 'default' ? { exact: s.micDeviceId } : undefined,
-        echoCancellation: true, noiseSuppression: true,
+        echoCancellation: s.micProcessing, noiseSuppression: s.micProcessing, autoGainControl: s.micProcessing,
       } });
       stops.push(listen(mic, 'me'));
     } catch (e) {
@@ -447,6 +422,7 @@
     stops.forEach((stop) => stop());
     stops = [];
     localStatus = '';
+    vad = { me: false, them: false };
     renderControls();
   }
 </script>

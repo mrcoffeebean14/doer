@@ -1,0 +1,71 @@
+// Speech detection with Silero VAD, cutting audio into sentences for Whisper. Same model family and the same
+// settings as the original app (speech ≥ 0.3, silence < 0.25, 800 ms lead-in, 1.4 s pause ends a sentence,
+// sentences shorter than 400 ms are ignored). Runs in the main process on 32 ms frames at 16 kHz.
+const FRAME = 512;
+const FRAME_MS = FRAME / 16;
+const POSITIVE = 0.3, NEGATIVE = 0.25;
+const PRE_PAD = Math.round(800 / FRAME_MS);
+const REDEMPTION = Math.round(1400 / FRAME_MS);
+const MIN_SPEECH = Math.round(400 / FRAME_MS);
+const MAX_FRAMES = Math.round(28000 / FRAME_MS); // Whisper reads 30 s windows
+
+let model = null;
+function loadVad(cacheDir) {
+  model ??= (async () => {
+    const { AutoModel, Tensor, env, LogLevel } = await import('@huggingface/transformers');
+    env.cacheDir = cacheDir;
+    env.logLevel = LogLevel.ERROR; // Silero isn't a built-in model type; skip the "Unknown model class" warning
+    const m = await AutoModel.from_pretrained('onnx-community/silero-vad', { config: { model_type: 'custom' }, dtype: 'fp32' });
+    return { m, Tensor };
+  })().catch((e) => { model = null; throw e; });
+  return model;
+}
+
+// One per audio source (each keeps its own model state). onSegment(Float32Array) gets each finished sentence.
+function createSegmenter(cacheDir, { onSegment, onSpeaking = () => {} }) {
+  let carry = new Float32Array(0), frames = [], speaking = false, speech = 0, redemption = 0, state = null;
+  let chain = Promise.resolve();
+
+  const end = () => {
+    if (speaking && speech >= MIN_SPEECH) {
+      const out = new Float32Array(frames.length * FRAME);
+      frames.forEach((f, i) => out.set(f, i * FRAME));
+      onSegment(out);
+    }
+    if (speaking) onSpeaking(false);
+    frames = []; speaking = false; speech = 0; redemption = 0;
+  };
+
+  async function step(chunk) {
+    const { m, Tensor } = await loadVad(cacheDir);
+    state ??= new Tensor('float32', new Float32Array(2 * 128), [2, 1, 128]);
+    const sr = new Tensor('int64', [16000n], []);
+    const all = new Float32Array(carry.length + chunk.length);
+    all.set(carry);
+    all.set(chunk, carry.length);
+    let i = 0;
+    for (; i + FRAME <= all.length; i += FRAME) {
+      const frame = all.slice(i, i + FRAME);
+      const { output, stateN } = await m({ input: new Tensor('float32', frame, [1, FRAME]), sr, state });
+      state = stateN;
+      const p = output.data[0];
+      frames.push(frame);
+      if (p >= POSITIVE) {
+        speech++;
+        redemption = 0;
+        if (!speaking) { speaking = true; onSpeaking(true); }
+      } else if (speaking && p < NEGATIVE && ++redemption >= REDEMPTION) end();
+      if (!speaking && frames.length > PRE_PAD) frames.shift();
+      if (speaking && frames.length >= MAX_FRAMES) end();
+    }
+    carry = all.slice(i);
+  }
+
+  return {
+    push: (chunk) => (chain = chain.then(() => step(chunk)).catch((e) => console.error('VAD:', e))),
+    // Ends the sentence in progress right now (used when a question is asked). Resolves once it is handed off.
+    flush: () => (chain = chain.then(end)),
+  };
+}
+
+module.exports = { loadVad, createSegmenter };

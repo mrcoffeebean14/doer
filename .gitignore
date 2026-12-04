@@ -1,0 +1,5 @@
+# Installers and builds: the Cluely installer kept here for analysis (228 MB, not ours to redistribute)
+*.exe
+
+# Dependencies: reinstall with npm install
+node_modules/
