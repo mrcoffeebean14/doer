@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-<title>Glance</title>
+<title>Doer</title>
 <style>
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 600 12px system-ui, sans-serif; user-select: none; }
   main { position: absolute; inset: 2px; border-radius: 999px; background: hsla(252, 10%, 10%, .8);
@@ -61,16 +61,16 @@
     b.setAttribute('aria-label', s.session ? 'Stop session' : 'Start session');
     b.innerHTML = s.session ? ICON.stop : ICON.mic;
   }
-  glance.on('state', render);
-  glance.getState().then(render);
+  doer.on('state', render);
+  doer.getState().then(render);
 
-  $('toggle').onclick = () => glance.send('control-window-toggle-chat');
+  $('toggle').onclick = () => doer.send('control-window-toggle-chat');
   $('session').onclick = async () => {
     if (busy) return;
     busy = true;
     $('session').innerHTML = ICON.spin;
-    const s = await glance.getState();
-    glance.send(s.session ? 'end-session' : 'start-session');
+    const s = await doer.getState();
+    doer.send(s.session ? 'end-session' : 'start-session');
   };
 
   // Drag the pill by hand (the original does the same, so a plain click can open the dashboard).
@@ -86,14 +86,14 @@
     const dx = e.screenX - drag.mx, dy = e.screenY - drag.my;
     if (!drag.moved && Math.hypot(dx, dy) <= 2) return;
     drag.moved = true;
-    glance.send('control-window-drag', { x: Math.round(drag.wx + dx), y: Math.round(drag.wy + dy) });
+    doer.send('control-window-drag', { x: Math.round(drag.wx + dx), y: Math.round(drag.wy + dy) });
   };
   drag$.onpointerup = (e) => {
     const wasClick = drag && !drag.moved;
     drag = null;
-    if (wasClick && e.detail === 1) glance.send('open-dashboard');
+    if (wasClick && e.detail === 1) doer.send('open-dashboard');
   };
-  drag$.ondblclick = () => glance.send('control-window-reset-position');
+  drag$.ondblclick = () => doer.send('control-window-reset-position');
 </script>
 </body>
 </html>

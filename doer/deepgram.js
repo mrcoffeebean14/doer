@@ -22,7 +22,7 @@ const HTTP_REASONS = {
   429: 'rate or concurrency limit reached',
 };
 
-// Glance's language codes → Deepgram's (nova-3 has every language Glance offers).
+// Doer's language codes → Deepgram's (nova-3 has every language Doer offers).
 const languageCode = (lang) => {
   const s = String(lang);
   if (s === 'en-US' || s === 'zh-CN') return s;
@@ -104,8 +104,10 @@ function createStream({
       if (m.type === 'Results' && m.is_final) {
         const t = m.channel?.alternatives?.[0]?.transcript?.trim();
         if (t) text += ` ${t}`;
-        // A line per sentence or pause, like Speechmatics: end punctuation, Deepgram's end of speech, or Finalize.
-        if (m.speech_final || m.from_finalize || /[.?!]$/.test(t ?? '')) emit();
+        // A line per sentence, like Speechmatics: at end punctuation, or when the utterance is finalized (Doer's
+        // VAD heard the speaker stop). Not at speech_final: with Deepgram's default 10 ms endpointing it fires at
+        // any small pause and splits sentences ("Can you explain how a hashmap" / "works?").
+        if (m.from_finalize || /[.?!]$/.test(t ?? '')) emit();
         if (m.from_finalize) settleFlush();
       } else if (m.type === 'Metadata') {
         finishClose?.(); // sent after the last Results when the stream is closed

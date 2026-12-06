@@ -10,7 +10,7 @@ const path = require('path');
 
 require('./fake-native'); // the "mic" plays speech.wav, the speakers are silent
 const mocks = require('./mocks').installMocks();
-app.setPath('userData', path.join(app.getPath('temp'), `glance-test-cloud-${process.pid}`));
+app.setPath('userData', path.join(app.getPath('temp'), `doer-test-cloud-${process.pid}`));
 require('../main');
 
 const fail = (msg) => { console.error('FAIL', msg); app.exit(1); };
@@ -25,8 +25,8 @@ app.whenReady().then(async () => {
   while (!['chat.html', 'dashboard.html', 'control.html'].every((n) => byPage(n) && !byPage(n).webContents.isLoading())) await sleep(100);
   const dash = byPage('dashboard.html');
   const js = (code) => dash.webContents.executeJavaScript(code);
-  const state = () => js('glance.getState()');
-  await js(`glance.patch({ deepgramApiKey: 'dg-key-123', speechmaticsApiKey: 'sm-key-456' })`);
+  const state = () => js('doer.getState()');
+  await js(`doer.patch({ deepgramApiKey: 'dg-key-123', speechmaticsApiKey: 'sm-key-456' })`);
 
   // Keys are on disk encrypted, never in plain text.
   const saved = fs.readFileSync(path.join(app.getPath('userData'), 'state.json'), 'utf8');
@@ -37,7 +37,7 @@ app.whenReady().then(async () => {
 
   // 1. Deepgram is out of credit: the session switches to Speechmatics and keeps transcribing.
   dg.reject = 402;
-  await js(`glance.send('start-session')`);
+  await js(`doer.send('start-session')`);
   let s;
   while (!(s = await state()).session?.transcript.length) await sleep(200);
   console.log(`status: "${s.transcriberStatus}"; active: ${s.activeSttProvider}; line: "${s.session.transcript[0].text}"`);
@@ -60,7 +60,7 @@ app.whenReady().then(async () => {
   if (sm.conns.length !== 1 || dg.conns.length !== 0) return fail('the mic test opened a connection during a session');
   await js(`[...document.querySelectorAll('button')].find((b) => b.textContent === 'Stop Testing').click()`);
 
-  await js(`glance.send('end-session')`);
+  await js(`doer.send('end-session')`);
   while ((await state()).session) await sleep(100);
   const eos = me.json.find((m) => m.message === 'EndOfStream');
   if (!eos || eos.last_seq_no !== me.frames.length) return fail(`EndOfStream ${JSON.stringify(eos)} after ${me.frames.length} frames`);
@@ -71,12 +71,12 @@ app.whenReady().then(async () => {
 
   // 2. Every provider fails: reported, the session carries on without a transcript.
   sm.reject = 401;
-  await js(`glance.send('start-session')`);
+  await js(`doer.send('start-session')`);
   let status = '';
   while (!/stopped/.test(status = (await state()).transcriberStatus ?? '')) await sleep(200);
   console.log(`all failed: "${status}"`);
   if (!/Speechmatics: the API key was rejected\. No other transcription provider/.test(status)) return fail(`got "${status}"`);
-  await js(`glance.send('end-session')`);
+  await js(`doer.send('end-session')`);
   while ((await state()).session) await sleep(100);
 
   console.log('PASS');

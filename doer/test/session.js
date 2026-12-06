@@ -9,7 +9,7 @@ const bridge = require('../chat-bridge');
 
 require('./fake-native'); // the "mic" plays speech.wav
 const mocks = require('./mocks').installMocks();
-app.setPath('userData', path.join(app.getPath('temp'), `glance-test-${process.pid}`)); // don't touch real settings
+app.setPath('userData', path.join(app.getPath('temp'), `doer-test-${process.pid}`)); // don't touch real settings
 bridge.PROVIDERS.chatgpt = { ...bridge.PROVIDERS.chatgpt, url: (id) => `${pathToFileURL(path.join(__dirname, 'fake-chat.html'))}#${id}` };
 require('../main');
 
@@ -22,12 +22,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 app.whenReady().then(async () => {
   while (!['chat.html', 'dashboard.html', 'control.html'].every((n) => byPage(n) && !byPage(n).webContents.isLoading())) await sleep(100);
   const dash = byPage('dashboard.html'), chat = byPage('chat.html'), control = byPage('control.html');
-  const state = () => dash.webContents.executeJavaScript('glance.getState()');
+  const state = () => dash.webContents.executeJavaScript('doer.getState()');
   const inChat = (code) => chat.webContents.executeJavaScript(code);
 
   await mocks.ready;
-  await dash.webContents.executeJavaScript(`glance.patch({ chatId: 'abc', deepgramApiKey: 'dg-key', speechmaticsApiKey: 'sm-key' })`);
-  await dash.webContents.executeJavaScript(`glance.send('start-session')`);
+  await dash.webContents.executeJavaScript(`doer.patch({ chatId: 'abc', deepgramApiKey: 'dg-key', speechmaticsApiKey: 'sm-key' })`);
+  await dash.webContents.executeJavaScript(`doer.send('start-session')`);
 
   // 1. A sentence lands in the transcript.
   let s;
@@ -41,9 +41,9 @@ app.whenReady().then(async () => {
   while (!(await inChat('vad.me'))) await sleep(50);
   await sleep(700); // well inside the sentence, long before its 1.4 s pause
   const askedAt = Date.now();
-  await inChat(`glance.send('ask', { display: 'Q', text: 'what now' })`);
+  await inChat(`doer.send('ask', { display: 'Q', text: 'what now' })`);
   let msgs;
-  while ((msgs = await inChat(`glance.invoke('get-messages')`)).at(-1)?.status !== 'complete') {
+  while ((msgs = await inChat(`doer.invoke('get-messages')`)).at(-1)?.status !== 'complete') {
     if (msgs.at(-1)?.status === 'error') return fail(msgs.at(-1).error);
     await sleep(200);
   }
@@ -55,9 +55,9 @@ app.whenReady().then(async () => {
   const c = control.getBounds(), b = chat.getBounds();
   if (!control.isVisible() || !chat.isVisible()) return fail('overlay windows should show during a session');
   if (Math.abs(b.y - (c.y + c.height + 6)) > 2 || Math.abs(b.x + b.width / 2 - (c.x + c.width / 2)) > 2) return fail('chat should hang under the pill');
-  await dash.webContents.executeJavaScript(`glance.send('end-session')`);
+  await dash.webContents.executeJavaScript(`doer.send('end-session')`);
   while ((await state()).session) await sleep(100);
-  const list = await dash.webContents.executeJavaScript(`glance.invoke('list-sessions')`);
+  const list = await dash.webContents.executeJavaScript(`doer.invoke('list-sessions')`);
   if (list.length !== 1) return fail(`expected 1 saved session, got ${list.length}`);
 
   // 4. Audio settings → Test Microphone shows "Speech detected" and what it heard.

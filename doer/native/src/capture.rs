@@ -62,9 +62,9 @@ pub fn start(mic_id: Option<String>, echo_cancel: bool) {
         }).unwrap()
     };
     let threads = vec![
-        spawn("glance-speakers", true, None),
-        spawn("glance-mic", false, mic_id),
-        thread::Builder::new().name("glance-aec".into()).spawn(move || process(rx, echo_cancel)).unwrap(),
+        spawn("doer-speakers", true, None),
+        spawn("doer-mic", false, mic_id),
+        thread::Builder::new().name("doer-aec".into()).spawn(move || process(rx, echo_cancel)).unwrap(),
     ];
     *RUNNING.lock().unwrap() = Some(Running { stop, threads });
 }

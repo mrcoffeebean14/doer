@@ -27,14 +27,14 @@ const until = async (cond, what, ms = 3000) => {
     assert.deepStrictEqual(q, { model: 'nova-3', language: 'zh-HK', encoding: 'linear16', sample_rate: '16000', channels: '1', smart_format: 'true', punctuate: 'true' });
     assert.deepStrictEqual([...new Int16Array(c.frames[0].buffer.slice(c.frames[0].byteOffset, c.frames[0].byteOffset + 4))], [16384, -16383], 'audio sent as linear16');
 
-    // Finals are joined into a line at end of speech / end punctuation.
+    // Finals are joined into a line at end punctuation; a mid-sentence speech_final (tiny pause) doesn't split it.
     const say = (o) => c.ws.send(JSON.stringify(o));
     say({ type: 'Results', is_final: false, channel: { alternatives: [{ transcript: 'Hel' }] } }); // interim: ignored
-    say({ type: 'Results', is_final: true, channel: { alternatives: [{ transcript: 'Hello' }] } });
-    say({ type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'there' }] } });
+    say({ type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'Can you explain how a hashmap' }] } });
     say({ type: 'Results', is_final: true, channel: { alternatives: [{ transcript: '' }] } });
+    say({ type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'works?' }] } });
     await until(() => lines.length === 1, 'first line');
-    assert.deepStrictEqual(lines, ['Hello there']);
+    assert.deepStrictEqual(lines, ['Can you explain how a hashmap works?']);
 
     // Silence: KeepAlive keeps the socket open without sending audio.
     await sleep(700);
@@ -62,7 +62,7 @@ const until = async (cond, what, ms = 3000) => {
     mock.stop();
   }
 
-  // 2. Refusals that should move Glance to the other provider.
+  // 2. Refusals that should move Doer to the other provider.
   for (const [status, reason] of [[401, /API key was rejected/], [402, /out of credits/], [429, /rate or concurrency limit/]]) {
     const mock = mockDeepgram();
     await mock.ready;

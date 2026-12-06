@@ -5,9 +5,9 @@
 node_modules/
 
 # Rust build output and the built native module: rebuild with npm run build:native
-glance/native/target/
+doer/native/target/
 *.node
 .env
 
 # Installers built by npm run dist
-glance/dist/
+doer/dist/

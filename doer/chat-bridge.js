@@ -35,7 +35,7 @@ async function waitFor(check, ms, msg) {
 function chatSession() {
   const s = session.fromPartition('persist:chat');
   // Present as plain Chrome; some sites refuse to log in inside "Electron".
-  s.setUserAgent(s.getUserAgent().replace(/ (Electron|glance)\/\S+/g, ''));
+  s.setUserAgent(s.getUserAgent().replace(/ (Electron|doer)\/\S+/g, ''));
   return s;
 }
 
@@ -69,8 +69,8 @@ async function sendNow({ provider: p, chatId, text, image, onUpdate = () => {} }
   if (!wc.getURL().includes(chatId)) throw new Error('Chat not found: wrong chat ID, or not logged in.');
 
   // Old turns get virtualized (unmounted), so mark existing replies instead of counting them.
-  await js(`document.querySelectorAll(${$(p.reply)}).forEach((e) => { e.dataset.glanceSeen = '1'; })`);
-  const newest = `[...document.querySelectorAll(${$(p.reply)})].filter((e) => !e.dataset.glanceSeen).pop()`;
+  await js(`document.querySelectorAll(${$(p.reply)}).forEach((e) => { e.dataset.doerSeen = '1'; })`);
+  const newest = `[...document.querySelectorAll(${$(p.reply)})].filter((e) => !e.dataset.doerSeen).pop()`;
   await js(`document.querySelector(${$(p.input)}).focus()`);
 
   if (image) {

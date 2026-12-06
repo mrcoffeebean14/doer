@@ -1,7 +1,7 @@
 // Speechmatics client against a local mock server (no API key or network needed). Run: node test/speechmatics.js
 const assert = require('assert');
 const { WebSocketServer } = require('ws');
-const { createStream, languageCode } = require('../speechmatics');
+const { createStream, languageCode, appendPiece } = require('../speechmatics');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond, what, ms = 3000) => {
@@ -40,6 +40,9 @@ function mockServer({ delayStart = 0, rejectStatus = 0 } = {}) {
 
 (async () => {
   assert.deepStrictEqual(['en-US', 'bn-BD', 'yue-HK', 'zh-CN', 'ar'].map(languageCode), ['en', 'bn', 'yue', 'cmn', 'ar']);
+  // As the live service sends them: words with a trailing space, then punctuation attached to the previous word.
+  assert.strictEqual(['Can you ', 'explain how ', 'works ', '? '].reduce(appendPiece, '').trim(), 'Can you explain how works?');
+  assert.strictEqual(['Hi', ', ', 'there', '. '].reduce(appendPiece, '').trim(), 'Hi, there.');
 
   // 1. Handshake, StartRecognition, buffering until RecognitionStarted, seq_no, transcripts, flush, close.
   {

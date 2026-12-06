@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('glance', {
+contextBridge.exposeInMainWorld('doer', {
   platform: process.platform,
   getState: () => ipcRenderer.invoke('get-state'),
   patch: (p) => ipcRenderer.invoke('patch-state', p),

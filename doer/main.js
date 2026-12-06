@@ -13,7 +13,24 @@ const speechmatics = require('./speechmatics');
 const deepgram = require('./deepgram');
 const sttRouter = require('./stt-router');
 // Rust (native/): speaker + mic recording with echo removal, meeting detection, capture-hiding check. Windows only.
-const native = require('./native/glance-native.node');
+const native = require('./native/doer-native.node');
+
+// Doer used to be called Glance. On the first run, move its data (settings, API keys, saved sessions, chat
+// logins) into Doer's folder. Only for the default data folder (tests use their own), and before the
+// single-instance lock below starts writing there. Electron creates the folder (empty) before this runs.
+const OLD_DATA = path.join(app.getPath('appData'), 'glance');
+const dataDir = app.getPath('userData');
+if (dataDir.toLowerCase() === path.join(app.getPath('appData'), app.getName()).toLowerCase()
+  && fs.existsSync(path.join(OLD_DATA, 'state.json')) && !fs.existsSync(path.join(dataDir, 'state.json'))) {
+  try {
+    for (const entry of fs.readdirSync(OLD_DATA)) {
+      if (!fs.existsSync(path.join(dataDir, entry))) fs.renameSync(path.join(OLD_DATA, entry), path.join(dataDir, entry));
+    }
+    fs.rmdirSync(OLD_DATA); // only succeeds if everything moved
+  } catch (e) {
+    console.error(`Couldn't fully move ${OLD_DATA} to ${dataDir}: ${e.message}`);
+  }
+}
 
 if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 
@@ -22,7 +39,7 @@ const STATE_FILE = path.join(USER_DATA, 'state.json');
 const SESSIONS_DIR = path.join(USER_DATA, 'sessions');
 const MODELS_DIR = path.join(USER_DATA, 'models'); // Silero VAD
 const PRELOAD = path.join(__dirname, 'preload.js');
-const PRODUCT = 'Glance';
+const PRODUCT = 'Doer';
 
 // ---------------------------------------------------------------- state
 const DEFAULT_SHORTCUTS = {
@@ -320,7 +337,7 @@ const providerOrder = () => (state.primaryCloudProvider === 'speechmatics' ? ['s
 
 function cloudProviders({ language, quality }) {
   const create = {
-    // nova-3 has every language Glance offers.
+    // nova-3 has every language Doer offers.
     deepgram: (o) => deepgram.createStream({ ...o, model: 'nova-3', language }),
     speechmatics: (o) => speechmatics.createStream({
       ...o, language, region: state.speechmaticsRegion, operatingPoint: quality === 'high' ? 'enhanced' : 'standard',
@@ -612,7 +629,7 @@ function checkMeetings() {
 
 app.whenReady().then(() => {
   for (const k of KEYS) state[k] = openKey(state[k]);
-  app.setAppUserModelId('com.glance.app'); // = build.appId; Windows toasts need it
+  app.setAppUserModelId('com.doer.app'); // = build.appId; Windows toasts need it
   createWindows();
   update();
   screen.on('display-metrics-changed', () => moveControlBy(0, 0));

@@ -28,7 +28,9 @@ const REASONS = {
   invalid_model: 'this language or accuracy isn’t available',
 };
 
-// Glance's language codes (en-US, yue-HK, zh-CN…) → Speechmatics codes (en, yue, cmn…).
+const appendPiece = (text, piece) => (/^[.,!?;:]/.test(piece) ? text.trimEnd() + piece : text + piece);
+
+// Doer's language codes (en-US, yue-HK, zh-CN…) → Speechmatics codes (en, yue, cmn…).
 const languageCode = (lang) => {
   const code = String(lang).split('-')[0].toLowerCase();
   return code === 'zh' ? 'cmn' : code;
@@ -98,7 +100,8 @@ function createStream({
           buffered = 0;
           break;
         case 'AddTranscript':
-          text += m.metadata?.transcript ?? '';
+          // Punctuation arrives as its own piece ("? "), attached to the previous word: no space before it.
+          text = appendPiece(text, m.metadata?.transcript ?? '');
           if (m.results?.some((r) => r.is_eos)) emit(); // end of a sentence
           break;
         case 'EndOfUtterance':
@@ -178,4 +181,4 @@ function createStream({
   };
 }
 
-module.exports = { createStream, languageCode, REGIONS };
+module.exports = { createStream, languageCode, appendPiece, REGIONS };

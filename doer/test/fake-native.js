@@ -1,5 +1,5 @@
 // Stand-in for the native module in app tests: the "mic" loops speech.wav in real time, the speakers are
-// silent. Requiring this file installs it in place of native/glance-native.node.
+// silent. Requiring this file installs it in place of native/doer-native.node.
 const fs = require('fs');
 const path = require('path');
 
@@ -20,6 +20,6 @@ const fakeNative = {
   activeMeetingApps: () => [],
   isHiddenFromCapture: () => true,
 };
-const nativePath = require.resolve('../native/glance-native.node');
+const nativePath = require.resolve('../native/doer-native.node');
 require.cache[nativePath] = { id: nativePath, filename: nativePath, loaded: true, exports: fakeNative };
 module.exports = fakeNative;

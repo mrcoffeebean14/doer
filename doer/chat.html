@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
-<title>Glance</title>
+<title>Doer</title>
 <style>
   :root { color-scheme: dark; --fg: #f2f2f5; --muted: #9a9aa6; --line: rgba(255,255,255,.1); --accent: #1e5cf8; }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; color: var(--fg); font: 13px/1.5 system-ui, sans-serif; }
@@ -116,7 +116,7 @@
   ];
   const assistPrompt = () => (S?.session ? ASSIST_IN_SESSION : ASSIST);
 
-  function ask(q) { if (!hasError()) glance.send('ask', q); }
+  function ask(q) { if (!hasError()) doer.send('ask', q); }
   function submit(withScreen = false) {
     const t = $('q').value.trim();
     $('q').value = '';
@@ -128,7 +128,7 @@
   const hasError = () => messages.some((m) => m.status === 'error');
 
   // ---------- keybind labels
-  const pretty = (acc) => acc.replace('CommandOrControl', glance.platform === 'darwin' ? '⌘' : 'Ctrl')
+  const pretty = (acc) => acc.replace('CommandOrControl', doer.platform === 'darwin' ? '⌘' : 'Ctrl')
     .replace('Up', '↑').replace('Down', '↓').replace('Left', '←').replace('Right', '→');
   const kbds = (acc) => pretty(acc).split('+').map((k) => `<kbd>${k === '' ? '+' : k}</kbd>`).join('');
   const isDefault = (keys) => keys.every((k) => S.shortcuts[k] === S.defaultShortcuts[k]);
@@ -186,10 +186,10 @@
       }
       const wrap = el('div');
       if (m.status === 'error') {
-        const err = el('div', 'error', 'Glance had trouble responding. Please try again.');
+        const err = el('div', 'error', 'Doer had trouble responding. Please try again.');
         err.append(el('small', null, m.error));
-        const retry = el('button', null, 'Retry'); retry.type = 'button'; retry.onclick = () => glance.send('chat-retry');
-        const dismiss = el('button', null, 'Dismiss'); dismiss.type = 'button'; dismiss.onclick = () => glance.send('chat-dismiss-error');
+        const retry = el('button', null, 'Retry'); retry.type = 'button'; retry.onclick = () => doer.send('chat-retry');
+        const dismiss = el('button', null, 'Dismiss'); dismiss.type = 'button'; dismiss.onclick = () => doer.send('chat-dismiss-error');
         err.append(retry, dismiss);
         wrap.append(err);
         return wrap;
@@ -197,7 +197,7 @@
       wrap.append(renderReply(m));
       if (m.status === 'complete' && m.text) {
         const c = el('button', 'copy', '⧉ Copy response'); c.type = 'button';
-        c.onclick = () => { glance.send('copy-text', m.text); toast('Response copied'); };
+        c.onclick = () => { doer.send('copy-text', m.text); toast('Response copied'); };
         wrap.append(c);
       }
       return wrap;
@@ -278,12 +278,12 @@
     b.onclick = onClick;
     return info ? [b, el('div', 'info', info)] : [b];
   }
-  const openSettings = (page) => { closeMenus(); glance.send('open-dashboard', page); };
+  const openSettings = (page) => { closeMenus(); doer.send('open-dashboard', page); };
 
   function modeRows() {
     return [
-      ...row({ label: 'General', radio: true, checked: !S.activeModeId, onClick: () => glance.patch({ activeModeId: null }) }),
-      ...S.modes.slice(0, 6).map((m) => row({ label: m.name || 'Untitled Mode', radio: true, checked: S.activeModeId === m.id, onClick: () => glance.patch({ activeModeId: m.id }) })).flat(),
+      ...row({ label: 'General', radio: true, checked: !S.activeModeId, onClick: () => doer.patch({ activeModeId: null }) }),
+      ...S.modes.slice(0, 6).map((m) => row({ label: m.name || 'Untitled Mode', radio: true, checked: S.activeModeId === m.id, onClick: () => doer.patch({ activeModeId: m.id }) })).flat(),
       el('hr'),
       ...row({ label: '⚙ Manage Modes', onClick: () => openSettings('modes') }),
     ];
@@ -294,20 +294,20 @@
     const m = $('moreMenu');
     m.replaceChildren(
       el('h6', null, 'Keybinds'),
-      ...row({ label: 'Show/hide Glance', keys: pretty(s.toggleVisibility), onClick: () => openSettings('shortcuts') }),
-      ...row({ label: 'Ask Glance', keys: pretty(s.ask), onClick: () => openSettings('shortcuts') }),
+      ...row({ label: 'Show/hide Doer', keys: pretty(s.toggleVisibility), onClick: () => openSettings('shortcuts') }),
+      ...row({ label: 'Ask Doer', keys: pretty(s.ask), onClick: () => openSettings('shortcuts') }),
       ...row({ label: 'Ask with screenshot', keys: pretty(s.askWithScreen), onClick: () => openSettings('shortcuts') }),
       ...row({ label: 'Clear chat', keys: pretty(s.clear), onClick: () => openSettings('shortcuts') }),
       ...row({ label: S.session ? 'Stop session' : 'Start session', keys: pretty(s.toggleSession), onClick: () => openSettings('shortcuts') }),
-      ...row({ label: 'Move Glance', keys: moveLabel(), onClick: () => openSettings('shortcuts') }),
+      ...row({ label: 'Move Doer', keys: moveLabel(), onClick: () => openSettings('shortcuts') }),
       ...row({ label: 'Scroll Chat', keys: scrollLabel(), onClick: () => openSettings('shortcuts') }),
       el('hr'),
-      ...row({ label: 'Undetectability', checked: S.isInvisible, onClick: () => glance.patch({ isInvisible: !S.isInvisible }) }),
-      ...(S.isInvisible && glance.platform !== 'darwin' ? row({
-        label: 'Avoid stealing focus', checked: S.noFocusWhenInvisible, onClick: () => glance.patch({ noFocusWhenInvisible: !S.noFocusWhenInvisible }),
+      ...row({ label: 'Undetectability', checked: S.isInvisible, onClick: () => doer.patch({ isInvisible: !S.isInvisible }) }),
+      ...(S.isInvisible && doer.platform !== 'darwin' ? row({
+        label: 'Avoid stealing focus', checked: S.noFocusWhenInvisible, onClick: () => doer.patch({ noFocusWhenInvisible: !S.noFocusWhenInvisible }),
         info: 'Keeps keyboard focus in your current app, to remain undetectable to apps that monitor active focus',
       }) : []),
-      ...row({ label: 'Hide Glance hides widget', checked: S.hideChatHidesControlWindow, onClick: () => glance.patch({ hideChatHidesControlWindow: !S.hideChatHidesControlWindow }) }),
+      ...row({ label: 'Hide Doer hides widget', checked: S.hideChatHidesControlWindow, onClick: () => doer.patch({ hideChatHidesControlWindow: !S.hideChatHidesControlWindow }) }),
       el('hr'),
       el('h6', null, 'Modes'),
       ...modeRows(),
@@ -326,13 +326,13 @@
     $('moreMenu').hidden = !more;
     $('modesMenu').hidden = more;
     more ? renderMoreMenu() : renderModesMenu();
-    glance.patch({ isChatMoreMenuOpen: more, isChatModesMenuOpen: !more });
+    doer.patch({ isChatMoreMenuOpen: more, isChatModesMenuOpen: !more });
     requestAnimationFrame(() => placeMenu(more ? $('moreMenu') : $('modesMenu')));
   }
   function closeMenus() {
     if ($('moreMenu').hidden && $('modesMenu').hidden) return;
     $('moreMenu').hidden = $('modesMenu').hidden = true;
-    glance.patch({ isChatMoreMenuOpen: false, isChatModesMenuOpen: false });
+    doer.patch({ isChatMoreMenuOpen: false, isChatModesMenuOpen: false });
   }
   $('moreBtn').onclick = () => ($('moreMenu').hidden ? openMenu('more') : closeMenus());
   $('modeChip').onclick = () => ($('modesMenu').hidden ? openMenu('modes') : closeMenus());
@@ -348,12 +348,12 @@
     if (e.key === 'Escape') { e.currentTarget.blur(); return; }
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
   });
-  $('smart').onclick = () => glance.patch({ smartMode: !S.smartMode });
-  $('hideChat').onclick = () => glance.patch({ showChat: false });
+  $('smart').onclick = () => doer.patch({ smartMode: !S.smartMode });
+  $('hideChat').onclick = () => doer.patch({ showChat: false });
 
-  glance.on('state', (s) => { S = s; if (!S.session) vad = { me: false, them: false }; renderControls(); });
-  glance.on('chat-messages', (m) => { messages = m; renderMessages(); });
-  glance.on('chat-update', (m) => {
+  doer.on('state', (s) => { S = s; if (!S.session) vad = { me: false, them: false }; renderControls(); });
+  doer.on('chat-messages', (m) => { messages = m; renderMessages(); });
+  doer.on('chat-update', (m) => {
     const i = messages.findIndex((x) => x.id === m.id);
     if (i >= 0) messages[i] = m;
     const box = document.querySelector(`.reply[data-id="${m.id}"]`);
@@ -363,23 +363,23 @@
     fillReply(box, m);
     if (atBottom) list.scrollTop = list.scrollHeight;
   });
-  glance.on('chat-submit', (o) => submit(!!o?.withScreen));
-  glance.on('chat-clear-input', () => { $('q').value = ''; syncInput(); });
-  glance.on('chat-focus-input', () => $('q').focus());
-  glance.on('chat-blur-input', () => $('q').blur());
-  glance.on('chat-scroll', (dy) => $('messages').scrollBy({ top: dy, behavior: 'smooth' }));
-  Promise.all([glance.getState(), glance.invoke('get-messages')]).then(([s, m]) => { S = s; messages = m; renderMessages(); });
+  doer.on('chat-submit', (o) => submit(!!o?.withScreen));
+  doer.on('chat-clear-input', () => { $('q').value = ''; syncInput(); });
+  doer.on('chat-focus-input', () => $('q').focus());
+  doer.on('chat-blur-input', () => $('q').blur());
+  doer.on('chat-scroll', (dy) => $('messages').scrollBy({ top: dy, behavior: 'smooth' }));
+  Promise.all([doer.getState(), doer.invoke('get-messages')]).then(([s, m]) => { S = s; messages = m; renderMessages(); });
 
   // Expanded height follows the thread's natural height (main clamps it to 350–640).
   const reportHeight = () => {
     if (!S?.chatWindowIsExpanded) return;
     const chrome = $('panel').offsetHeight - $('messages').clientHeight;
-    glance.send('chat-window-resize', chrome + $('thread').offsetHeight + 16);
+    doer.send('chat-window-resize', chrome + $('thread').offsetHeight + 16);
   };
   new ResizeObserver(reportHeight).observe($('thread'));
 
   // ---------- listening: recording happens in the main process (native/); this only shows who is talking.
-  glance.on('voice-activity', ({ role, on }) => { vad[role] = on; renderControls(); });
+  doer.on('voice-activity', ({ role, on }) => { vad[role] = on; renderControls(); });
 
 </script>
 </body>

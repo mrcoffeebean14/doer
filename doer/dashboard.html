@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-<title>Glance</title>
+<title>Doer</title>
 <style>
   :root { --bg: #fff; --panel: #f6f6f8; --fg: #111; --muted: #6b6b76; --line: #e4e4e8; --accent: #1e5cf8; --danger: #c9372c; color-scheme: light; }
   @media (prefers-color-scheme: dark) { :root { --bg: #09090b; --panel: #141418; --fg: #f2f2f5; --muted: #9a9aa6; --line: #26262c; color-scheme: dark; } }
@@ -57,7 +57,7 @@
 </head>
 <body>
 <nav>
-  <div class="brand">◉ Glance</div>
+  <div class="brand">◉ Doer</div>
   <button class="btn listen" id="listen"></button>
   <button class="link" data-page="sessions">Sessions</button>
   <button class="link" data-page="modes">Modes</button>
@@ -67,13 +67,13 @@
   <button class="link" data-page="shortcuts">Keyboard shortcuts</button>
   <button class="link" data-page="audio">Audio</button>
   <div class="spacer"></div>
-  <button class="link" id="quit">Quit Glance</button>
+  <button class="link" id="quit">Quit Doer</button>
 </nav>
 <main id="main"></main>
 <div class="modal" id="inactive" hidden>
   <div class="card">
     <h2 style="margin-top:0">Are you still there?</h2>
-    <p class="sub">No audio activity or Glance usage detected in the past 10 minutes.</p>
+    <p class="sub">No audio activity or Doer usage detected in the past 10 minutes.</p>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button class="btn danger" id="inactiveEnd">End Session</button>
       <button class="btn primary" id="inactiveStay">I'm still here</button>
@@ -100,7 +100,7 @@
   const settingRow = (title, desc, control) => h('div', { class: 'row' }, h('div', { class: 'text' }, title, desc && h('small', null, desc)), control);
   const fmtDate = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const fmtDur = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };
-  const patch = (p) => glance.patch(p);
+  const patch = (p) => doer.patch(p);
 
   // ---------- data from the original app
   const TRANSCRIPTION_LANGS = [['en-US', 'English (recommended)'], ['ar', 'Arabic (العربية)'], ['bn-BD', 'Bengali (বাংলা)'], ['yue-HK', 'Cantonese (粵語)'],
@@ -137,13 +137,13 @@
         ['Key concepts', 'Core ideas or frameworks covered.'], ['Content', 'All content from the lecture with incredibly detailed bullet notes.']] },
   ];
   const SHORTCUTS = [
-    ['toggleVisibility', 'Toggle visibility of Glance'], ['ask', 'Ask Glance (question + audio transcript)'],
-    ['askWithScreen', 'Ask Glance with a screenshot of your screen'], ['clear', 'Clear the current conversation with Glance'],
-    ['toggleSession', 'Start or stop a Glance session'], ['moveUp', 'Move the window position up'], ['moveDown', 'Move the window position down'],
+    ['toggleVisibility', 'Toggle visibility of Doer'], ['ask', 'Ask Doer (question + audio transcript)'],
+    ['askWithScreen', 'Ask Doer with a screenshot of your screen'], ['clear', 'Clear the current conversation with Doer'],
+    ['toggleSession', 'Start or stop a Doer session'], ['moveUp', 'Move the window position up'], ['moveDown', 'Move the window position down'],
     ['moveLeft', 'Move the window position left'], ['moveRight', 'Move the window position right'],
     ['scrollUp', 'Scroll the response window up'], ['scrollDown', 'Scroll the response window down'],
   ];
-  const pretty = (acc) => acc.replace('CommandOrControl', glance.platform === 'darwin' ? '⌘' : 'Ctrl');
+  const pretty = (acc) => acc.replace('CommandOrControl', doer.platform === 'darwin' ? '⌘' : 'Ctrl');
 
   // ---------- pages
   const PAGES = {
@@ -152,11 +152,11 @@
       const live = S.session && h('div', { class: 'card' },
         h('div', { style: 'display:flex;align-items:center;gap:10px' },
           h('div', { style: 'flex:1' }, h('span', { class: 'live' }), h('b', null, 'Recording '), h('span', { class: 'meta' }, fmtDur(Date.now() - S.session.createdAt))),
-          h('button', { class: 'btn danger', onClick: () => glance.send('end-session') }, 'End Session')),
+          h('button', { class: 'btn danger', onClick: () => doer.send('end-session') }, 'End Session')),
         h('div', { class: 'transcript', style: 'margin-top:8px' },
           S.session.transcript.length ? S.session.transcript.slice(-30).map((l) => h('div', null, h('b', null, l.role === 'me' ? 'Me: ' : 'Them: '), l.text))
             : h('div', { class: 'meta' }, S.transcriberStatus || 'Listening… speak to see the transcript here.')));
-      const list = await glance.invoke('list-sessions');
+      const list = await doer.invoke('list-sessions');
       return [h('h1', null, 'Sessions'), h('p', { class: 'sub' }, 'Your past meetings, their chat and transcripts.'), live,
         list.length ? list.map((s) => h('div', { class: 'card session', onClick: () => { detailId = s.id; render(); } },
           h('div', null, h('b', null, fmtDate(s.createdAt)), h('span', { class: 'meta' }, `  ·  ${fmtDur(s.endedAt - s.createdAt)}  ·  ${s.modeName}`)),
@@ -164,31 +164,31 @@
           : !S.session && h('p', { class: 'meta' }, 'No sessions yet. Start listening to record one.')];
     },
     modes: modesPage,
-    general: () => [h('h1', null, 'General'), h('p', { class: 'sub' }, 'Customize how Glance works for you.'),
-      settingRow('Open Glance when you log in', 'Glance will open automatically when you log into your computer', sw(S.openAtLogin, () => patch({ openAtLogin: !S.openAtLogin }), 'Open at login')),
+    general: () => [h('h1', null, 'General'), h('p', { class: 'sub' }, 'Customize how Doer works for you.'),
+      settingRow('Open Doer when you log in', 'Doer will open automatically when you log into your computer', sw(S.openAtLogin, () => patch({ openAtLogin: !S.openAtLogin }), 'Open at login')),
       settingRow('Color Theme', 'Use light, dark, or match your system theme',
         h('select', { value: S.theme, onChange: (e) => patch({ theme: e.target.value }) }, h('option', { value: 'system' }, 'System'), h('option', { value: 'light' }, 'Light'), h('option', { value: 'dark' }, 'Dark'))),
       settingRow('Screenshots', `When a screenshot of your screen is sent to the chat. "Only when I ask" = the 📷 button or ${pretty(S.shortcuts.askWithScreen)}; everything else sends only text (your question + the audio transcript).`,
         h('select', { value: S.screenshotMode, onChange: (e) => patch({ screenshotMode: e.target.value }) },
           h('option', { value: 'on-demand' }, 'Only when I ask'), h('option', { value: 'always' }, 'With every question'))),
-      settingRow('Ambient AI Chat', 'Chat with Glance outside meetings', sw(S.isAmbientEnabled, () => patch({ isAmbientEnabled: !S.isAmbientEnabled }), 'Ambient AI chat')),
-      settingRow('Hide widget when hiding Glance', 'When hiding Glance, hide everything rather than just the chat window',
+      settingRow('Ambient AI Chat', 'Chat with Doer outside meetings', sw(S.isAmbientEnabled, () => patch({ isAmbientEnabled: !S.isAmbientEnabled }), 'Ambient AI chat')),
+      settingRow('Hide widget when hiding Doer', 'When hiding Doer, hide everything rather than just the chat window',
         sw(S.hideChatHidesControlWindow, () => patch({ hideChatHidesControlWindow: !S.hideChatHidesControlWindow }), 'Hide widget')),
-      settingRow('Undetectability', 'Hide Glance from screen sharing and recordings', sw(S.isInvisible, () => patch({ isInvisible: !S.isInvisible }), 'Undetectability')),
-      S.captureLeak && h('div', { class: 'meta', style: 'color:var(--danger)' }, 'Windows didn’t confirm the hiding: Glance may still show up in screen shares on this version of Windows (it needs Windows 10 version 2004 or later).'),
+      settingRow('Undetectability', 'Hide Doer from screen sharing and recordings', sw(S.isInvisible, () => patch({ isInvisible: !S.isInvisible }), 'Undetectability')),
+      S.captureLeak && h('div', { class: 'meta', style: 'color:var(--danger)' }, 'Windows didn’t confirm the hiding: Doer may still show up in screen shares on this version of Windows (it needs Windows 10 version 2004 or later).'),
       S.isInvisible && settingRow('Avoid stealing focus', 'Keeps keyboard focus in your current app, to remain undetectable to apps that monitor active focus. Typing in the chat is disabled.',
         sw(S.noFocusWhenInvisible, () => patch({ noFocusWhenInvisible: !S.noFocusWhenInvisible }), 'Avoid stealing focus')),
-      settingRow('Glance Version', null, h('span', { class: 'meta' }, S.appVersion))],
+      settingRow('Doer Version', null, h('span', { class: 'meta' }, S.appVersion))],
     ai: () => [h('h1', null, 'AI chat'),
-      h('p', { class: 'sub' }, 'Glance sends every question to one chat in your own ChatGPT or Claude account and reads the reply back. Anything you write at the top of that chat applies to every answer.'),
+      h('p', { class: 'sub' }, 'Doer sends every question to one chat in your own ChatGPT or Claude account and reads the reply back. Anything you write at the top of that chat applies to every answer.'),
       settingRow('Service', null, h('select', { value: S.provider, onChange: (e) => patch({ provider: e.target.value }) },
         h('option', { value: 'chatgpt' }, 'ChatGPT'), h('option', { value: 'claude' }, 'Claude'))),
-      settingRow('Log in', 'Opens the site inside Glance. Log in once, then close the window. Email login is the most reliable.',
-        h('button', { class: 'btn', onClick: () => glance.send('login') }, 'Log in…')),
-      settingRow('Chat link', 'Paste the chat URL (or its ID) that Glance should post into.',
+      settingRow('Log in', 'Opens the site inside Doer. Log in once, then close the window. Email login is the most reliable.',
+        h('button', { class: 'btn', onClick: () => doer.send('login') }, 'Log in…')),
+      settingRow('Chat link', 'Paste the chat URL (or its ID) that Doer should post into.',
         h('input', { type: 'text', style: 'width:340px', value: S.chatId, placeholder: 'https://chatgpt.com/c/…', onChange: (e) => patch({ chatId: e.target.value }) }))],
     shortcuts: () => [h('h1', null, 'Keyboard shortcuts'),
-      h('p', { class: 'sub' }, 'Glance works with these easy to remember commands. Click any of the keybinds to edit.'),
+      h('p', { class: 'sub' }, 'Doer works with these easy to remember commands. Click any of the keybinds to edit.'),
       SHORTCUTS.map(([key, label]) => settingRow(label, null, h('button', {
         class: `kbd${recording === key ? ' recording' : ''}`, title: 'Type shortcut / click 2x to reset',
         onClick: (e) => { if (e.detail === 1) startRecording(key); },
@@ -198,12 +198,12 @@
   };
 
   async function sessionDetail(id) {
-    const s = await glance.invoke('get-session', id);
+    const s = await doer.invoke('get-session', id);
     if (!s) { detailId = null; return PAGES.sessions(); }
     const notes = h('div', { class: 'pre' }, s.notes?.text ?? h('span', { class: 'meta' }, 'No notes yet.'));
     const gen = h('button', { class: 'btn', onClick: async () => {
       gen.disabled = true; gen.textContent = 'Generating…';
-      try { notes.replaceChildren((await glance.invoke('generate-notes', id)).text); }
+      try { notes.replaceChildren((await doer.invoke('generate-notes', id)).text); }
       catch (e) { notes.replaceChildren(h('span', { class: 'meta' }, e.message.replace(/^.*?Error: /, ''))); }
       gen.disabled = false; gen.textContent = 'Generate notes';
     } }, 'Generate notes');
@@ -219,7 +219,7 @@
       h('h2', null, 'Chat'), h('div', { class: 'card qa' }, qa.length ? qa : h('span', { class: 'meta' }, 'No questions asked.')),
       h('h2', null, 'Transcript'), h('div', { class: 'card transcript' }, s.transcript.length
         ? s.transcript.map((l) => h('div', null, h('b', null, l.role === 'me' ? 'Me: ' : 'Them: '), l.text)) : h('span', { class: 'meta' }, 'No transcript.')),
-      h('button', { class: 'btn danger', style: 'margin-top:16px', onClick: async () => { await glance.invoke('delete-session', id); detailId = null; render(); } }, 'Delete session')];
+      h('button', { class: 'btn danger', style: 'margin-top:16px', onClick: async () => { await doer.invoke('delete-session', id); detailId = null; render(); } }, 'Delete session')];
   }
 
   // ---------- modes
@@ -251,17 +251,17 @@
     } else if (!mode) {
       body = [h('div', { style: 'display:flex;justify-content:space-between;align-items:center' }, h('h2', { style: 'margin:0;font-size:24px' }, 'General'),
         !S.activeModeId ? h('span', { class: 'badge' }, 'Active') : h('button', { class: 'btn', onClick: () => patch({ activeModeId: null }) }, 'Set active')),
-        h('h2', null, 'Real-time prompt'), h('div', { class: 'card meta' }, 'Autofilled by Glance'),
-        h('h2', null, 'Notes template'), h('div', { class: 'card meta' }, 'Autofilled by Glance')];
+        h('h2', null, 'Real-time prompt'), h('div', { class: 'card meta' }, 'Autofilled by Doer'),
+        h('h2', null, 'Notes template'), h('div', { class: 'card meta' }, 'Autofilled by Doer')];
     } else {
       body = [
         h('div', { style: 'display:flex;gap:10px;align-items:center' },
           h('input', { type: 'text', value: mode.name, placeholder: 'Mode name', style: 'flex:1;font-size:20px', onInput: typed((v) => updateMode(mode.id, { name: v })) }),
           S.activeModeId === mode.id ? h('span', { class: 'badge' }, 'Active') : h('button', { class: 'btn primary', onClick: () => patch({ activeModeId: mode.id }) }, 'Set Active')),
-        S.activeModeId !== mode.id && h('p', { class: 'meta' }, 'Set this mode to active to start using it in Glance.'),
-        h('h2', null, 'Real-time prompt'), h('p', { class: 'meta' }, 'Tell Glance how to respond during the conversation.'),
+        S.activeModeId !== mode.id && h('p', { class: 'meta' }, 'Set this mode to active to start using it in Doer.'),
+        h('h2', null, 'Real-time prompt'), h('p', { class: 'meta' }, 'Tell Doer how to respond during the conversation.'),
         h('textarea', { value: mode.prompt, onInput: typed((v) => updateMode(mode.id, { prompt: v })) }),
-        h('h2', null, 'Notes template'), h('p', { class: 'meta' }, 'Sections Glance fills in when it writes notes for a session.'),
+        h('h2', null, 'Notes template'), h('p', { class: 'meta' }, 'Sections Doer fills in when it writes notes for a session.'),
         mode.sections.map((sec, i) => h('div', { class: 'section' },
           h('input', { type: 'text', value: sec.title, placeholder: 'Section title', onInput: typed((v) => updateMode(mode.id, { sections: mode.sections.map((x, j) => (j === i ? { ...x, title: v } : x)) })) }),
           h('input', { type: 'text', value: sec.prompt, placeholder: 'What goes in this section', onInput: typed((v) => updateMode(mode.id, { sections: mode.sections.map((x, j) => (j === i ? { ...x, prompt: v } : x)) })) }),
@@ -283,7 +283,7 @@
           saveModes(S.modes.filter((m) => m.id !== mode.id));
         } }, 'Delete Mode'))];
     }
-    return [h('h1', null, 'Modes'), h('p', { class: 'sub' }, 'Modes let you tailor Glance with custom prompts, note templates, and reference files for different workflows.'),
+    return [h('h1', null, 'Modes'), h('p', { class: 'sub' }, 'Modes let you tailor Doer with custom prompts, note templates, and reference files for different workflows.'),
       h('div', { class: 'modes' }, aside, h('section', null, body))];
   }
 
@@ -306,7 +306,7 @@
     const primary = S.primaryCloudProvider === 'speechmatics' ? 'speechmatics' : 'deepgram';
     const fallback = primary === 'deepgram' ? 'speechmatics' : 'deepgram';
     return [
-      settingRow('Transcription provider', `Used first; if it fails (key rejected, credits or limits used up, unreachable), Glance switches to the other one mid-session.${midSession}`,
+      settingRow('Transcription provider', `Used first; if it fails (key rejected, credits or limits used up, unreachable), Doer switches to the other one mid-session.${midSession}`,
         h('select', { value: primary, disabled: !!S.session, onChange: (e) => patch({ primaryCloudProvider: e.target.value }) },
           h('option', { value: 'deepgram' }, 'Deepgram (Speechmatics fallback)'), h('option', { value: 'speechmatics' }, 'Speechmatics (Deepgram fallback)'))),
       h('p', { class: 'meta' }, `Primary: ${PROVIDERS[primary]} • Fallback: ${PROVIDERS[fallback]}`,
@@ -322,10 +322,10 @@
   }
 
   async function audioPage() {
-    const devices = await glance.invoke('list-mics').catch(() => []);
+    const devices = await doer.invoke('list-mics').catch(() => []);
     const midSession = S.session ? ' Note: cannot be changed mid-session.' : '';
     const testBtn = h('button', { class: 'btn', onClick: () => {
-      if (!micTest) { micTest = true; glance.send('mic-test', true); }
+      if (!micTest) { micTest = true; doer.send('mic-test', true); }
       else stopMicTest(); // keeps the results on screen
       testBtn.textContent = micTest ? 'Stop Testing' : 'Test Microphone';
     } }, micTest ? 'Stop Testing' : 'Test Microphone');
@@ -352,20 +352,20 @@
       settingRow('Output language', 'Your preferred language for AI and meeting notes. Note: changing this mid-session decreases AI quality.',
         h('select', { value: S.outputLanguage, onChange: (e) => patch({ outputLanguage: e.target.value }) }, OUTPUT_LANGS.map(([v, l]) => h('option', { value: v }, l)))),
       h('div', { class: 'card', style: 'margin-top:16px' }, h('b', null, 'Dictating questions with Wispr Flow'),
-        h('div', { class: 'meta' }, 'Click the Glance question box, hold your Wispr Flow dictation key, speak, then press Enter (or 📷 to include your screen). ',
-          'Wispr types into whatever box has focus, so "Avoid stealing focus" must be off. Meeting audio itself is transcribed by Glance, since Wispr Flow’s developer API is a separate, invite-only service.'))];
+        h('div', { class: 'meta' }, 'Click the Doer question box, hold your Wispr Flow dictation key, speak, then press Enter (or 📷 to include your screen). ',
+          'Wispr types into whatever box has focus, so "Avoid stealing focus" must be off. Meeting audio itself is transcribed by Doer, since Wispr Flow’s developer API is a separate, invite-only service.'))];
   }
   // The mic test runs in the main process: same recording, speech detection and Speechmatics as a session.
   function stopMicTest() {
     if (!micTest) return;
-    glance.send('mic-test', false);
+    doer.send('mic-test', false);
     micTest = false;
   }
-  glance.on('mic-test-speaking', (on) => {
+  doer.on('mic-test-speaking', (on) => {
     const el = document.getElementById('micSpeech');
     if (el) { el.textContent = on ? '● Speech detected' : '○ No speech'; el.style.color = on ? '#16a34a' : ''; }
   });
-  glance.on('mic-test-heard', (text) => document.getElementById('micHeard')?.append(h('div', null, h('b', null, 'Heard: '), text)));
+  doer.on('mic-test-heard', (text) => document.getElementById('micHeard')?.append(h('div', null, h('b', null, 'Heard: '), text)));
 
   // ---------- shortcut recording (global shortcuts are paused meanwhile, like the original)
   const CODE = { ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Backslash: '\\', Enter: 'Enter', Space: 'Space', Slash: '/',
@@ -409,18 +409,18 @@
   function go(p) { if (p !== 'audio') stopMicTest(); stopRecording(); page = p; detailId = null; if (p === 'modes' && editModeId === 'new') editModeId = null; render(); }
 
   document.querySelectorAll('nav .link[data-page]').forEach((b) => (b.onclick = () => go(b.dataset.page)));
-  document.getElementById('listen').onclick = () => glance.send(S.session ? 'end-session' : 'start-session');
-  document.getElementById('quit').onclick = () => glance.send('quit-app');
-  document.getElementById('inactiveEnd').onclick = () => glance.send('end-session');
+  document.getElementById('listen').onclick = () => doer.send(S.session ? 'end-session' : 'start-session');
+  document.getElementById('quit').onclick = () => doer.send('quit-app');
+  document.getElementById('inactiveEnd').onclick = () => doer.send('end-session');
   document.getElementById('inactiveStay').onclick = () => patch({ showSessionInactivityModal: false });
 
-  glance.on('state', (s) => { S = s; if (!typingInPage() && !micTest) render(); else {
+  doer.on('state', (s) => { S = s; if (!typingInPage() && !micTest) render(); else {
     document.getElementById('inactive').hidden = !S.showSessionInactivityModal;
     const err = document.getElementById('audioError');
     if (err) err.textContent = S.audioError ?? '';
   } });
-  glance.on('dashboard-navigate', go);
-  glance.getState().then((s) => { S = s; if (!S.chatId) page = 'ai'; render(); });
+  doer.on('dashboard-navigate', go);
+  doer.getState().then((s) => { S = s; if (!S.chatId) page = 'ai'; render(); });
 </script>
 </body>
 </html>

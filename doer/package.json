@@ -1,11 +1,11 @@
 {
-  "name": "glance",
+  "name": "doer",
   "version": "0.1.0",
   "private": true,
   "main": "main.js",
   "scripts": {
     "start": "npm run build:native && electron .",
-    "build:native": "cargo build --release --manifest-path native/Cargo.toml && node -e \"require('fs').copyFileSync('native/target/release/glance_native.dll','native/glance-native.node')\"",
+    "build:native": "cargo build --release --manifest-path native/Cargo.toml && node -e \"require('fs').copyFileSync('native/target/release/doer_native.dll','native/doer-native.node')\"",
     "test": "cargo test --release --manifest-path native/Cargo.toml && node test/speechmatics.js && node test/deepgram.js && node test/stt-router.js && electron test/run.js && electron test/vad.js && electron test/session.js && electron test/session-cloud.js && electron test/ask.js",
     "dist": "npm run build:native && electron-builder --win nsis --publish never",
     "release": "npm run build:native && electron-builder --win nsis --publish always"
@@ -20,19 +20,19 @@
     "ws": "^8.23.1"
   },
   "build": {
-    "appId": "com.glance.app",
-    "productName": "Glance",
+    "appId": "com.doer.app",
+    "productName": "Doer",
     "files": [
       "*.js",
       "*.html",
-      "native/glance-native.node",
+      "native/doer-native.node",
       "!test",
       "!**/*.map",
       "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**",
       "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"
     ],
     "asarUnpack": [
-      "native/glance-native.node",
+      "native/doer-native.node",
       "node_modules/onnxruntime-node/**"
     ],
     "win": {

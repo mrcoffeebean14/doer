@@ -1,25 +1,25 @@
-# Glance
+# Doer
 
 A small Electron overlay for Windows that lets you ask a question about what's on your screen or what you're hearing, and answers it using your own logged-in ChatGPT or Claude web chat.
 
 ## How it works
 
-Glance has three layers.
+Doer has three layers.
 
-**Rust native module** ([glance/native/](glance/native/)), Windows only:
+**Rust native module** ([doer/native/](doer/native/)), Windows only:
 - Records the speakers (the other person, through WASAPI loopback) and your mic, as 16 kHz mono.
 - Removes speaker echo from the mic with a pure-Rust port of WebRTC's AEC3, so the other person isn't transcribed as you when you don't wear headphones.
 - Spots Zoom, Teams or Google Meet using the mic, from Windows' microphone privacy records and window titles.
 - Checks that the overlay really is excluded from screen capture.
 
-**Main process** ([glance/main.js](glance/main.js)):
+**Main process** ([doer/main.js](doer/main.js)):
 - Overlay windows that can be made invisible to screen shares, with global shortcuts and screenshots.
 - Offers to start listening when a meeting starts.
 - Updates itself from GitHub Releases.
-- **Chat bridge** ([glance/chat-bridge.js](glance/chat-bridge.js)): drives a hidden window logged in to ChatGPT or Claude, selected by chat ID. No API key needed. The page selectors may need fixing when either site changes its markup.
-- **Transcription:** Deepgram ([glance/deepgram.js](glance/deepgram.js)) and Speechmatics ([glance/speechmatics.js](glance/speechmatics.js)) real-time, one primary and the other as automatic fallback ([glance/stt-router.js](glance/stt-router.js)). Silero VAD ([glance/vad.js](glance/vad.js)) runs locally first and decides what to send: audio goes out only while someone is speaking, and when they stop, the utterance is closed so its words arrive promptly.
+- **Chat bridge** ([doer/chat-bridge.js](doer/chat-bridge.js)): drives a hidden window logged in to ChatGPT or Claude, selected by chat ID. No API key needed. The page selectors may need fixing when either site changes its markup.
+- **Transcription:** Deepgram ([doer/deepgram.js](doer/deepgram.js)) and Speechmatics ([doer/speechmatics.js](doer/speechmatics.js)) real-time, one primary and the other as automatic fallback ([doer/stt-router.js](doer/stt-router.js)). Silero VAD ([doer/vad.js](doer/vad.js)) runs locally first and decides what to send: audio goes out only while someone is speaking, and when they stop, the utterance is closed so its words arrive promptly.
 
-**Screen UI** (plain HTML: [chat.html](glance/chat.html), [control.html](glance/control.html), [dashboard.html](glance/dashboard.html)): the live transcript, AI answers, past sessions and settings.
+**Screen UI** (plain HTML: [chat.html](doer/chat.html), [control.html](doer/control.html), [dashboard.html](doer/dashboard.html)): the live transcript, AI answers, past sessions and settings.
 
 ### Transcription setup
 
@@ -37,7 +37,7 @@ In Audio Settings, choose the primary provider (Deepgram or Speechmatics) and ad
 Requires Node.js, plus Rust with the MSVC toolchain (`rustup default stable-msvc`) to build the native module.
 
 ```
-cd glance
+cd doer
 npm install
 npm start        # builds the native module, then starts the app
 ```
@@ -45,11 +45,11 @@ npm start        # builds the native module, then starts the app
 ## Build an installer and release
 
 ```
-npm run dist     # dist/Glance Setup <version>.exe, unsigned
+npm run dist     # dist/Doer Setup <version>.exe, unsigned
 npm run release  # builds and publishes a GitHub Release; needs GH_TOKEN with repo access
 ```
 
-To ship an update, bump `version` in `glance/package.json` and run `npm run release`. Installed copies check every 6 hours and install the update on the next quit. The installer is unsigned, so Windows SmartScreen warns on first install.
+To ship an update, bump `version` in `doer/package.json` and run `npm run release`. Installed copies check every 6 hours and install the update on the next quit. The installer is unsigned, so Windows SmartScreen warns on first install.
 
 ## Default shortcuts
 
@@ -66,6 +66,6 @@ To ship an update, bump `version` in `glance/package.json` and run `npm run rele
 ## Tests
 
 ```
-cd glance
+cd doer
 npm test   # Rust tests (echo cancellation, meeting detection) + the app's Electron tests
 ```

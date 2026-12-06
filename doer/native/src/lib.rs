@@ -1,4 +1,4 @@
-// Native side of Glance (Windows only): records the speakers (loopback, "them") and the mic ("me"),
+// Native side of Doer (Windows only): records the speakers (loopback, "them") and the mic ("me"),
 // removes the speakers' echo from the mic, spots meeting apps using the mic, and checks that the
 // overlay is really hidden from screen capture. JS polls read() for audio, so no callbacks cross threads.
 use napi::bindgen_prelude::*;
