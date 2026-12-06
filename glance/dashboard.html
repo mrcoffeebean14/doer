@@ -288,31 +288,41 @@
   }
 
   // ---------- audio
-  let showKey = false;
-  function speechmaticsSettings() {
-    const key = h('input', { type: showKey ? 'text' : 'password', value: S.speechmaticsApiKey, autocomplete: 'off', spellcheck: false,
-      placeholder: S.speechmaticsEnvKey ? 'Using SPEECHMATICS_API_KEY from the environment' : 'Paste your API key',
-      style: 'width:260px', onInput: typed((v) => patch({ speechmaticsApiKey: v.trim() })) });
-    const toggle = h('button', { class: 'btn', 'aria-label': showKey ? 'Hide API key' : 'Show API key', onClick: () => {
-      showKey = !showKey;
-      key.type = showKey ? 'text' : 'password';
-      toggle.textContent = showKey ? 'Hide' : 'Show';
-    } }, showKey ? 'Hide' : 'Show');
+  const PROVIDERS = { deepgram: 'Deepgram', speechmatics: 'Speechmatics' };
+  const shownKeys = new Set(); // API key fields switched to visible
+  function keyInput(provider, envVar) {
+    const field = `${provider}ApiKey`;
+    const input = h('input', { type: shownKeys.has(provider) ? 'text' : 'password', value: S[field], autocomplete: 'off', spellcheck: false,
+      placeholder: S[`${provider}EnvKey`] ? `Using ${envVar} from the environment` : 'Paste your API key',
+      'aria-label': `${PROVIDERS[provider]} API key`, style: 'width:260px', onInput: typed((v) => patch({ [field]: v.trim() })) });
+    const toggle = h('button', { class: 'btn', onClick: () => {
+      shownKeys.has(provider) ? shownKeys.delete(provider) : shownKeys.add(provider);
+      input.type = shownKeys.has(provider) ? 'text' : 'password';
+      toggle.textContent = shownKeys.has(provider) ? 'Hide' : 'Show';
+    } }, shownKeys.has(provider) ? 'Hide' : 'Show');
+    return h('div', { style: 'display:flex;gap:6px' }, input, toggle);
+  }
+  function cloudSettings(midSession) {
+    const primary = S.primaryCloudProvider === 'speechmatics' ? 'speechmatics' : 'deepgram';
+    const fallback = primary === 'deepgram' ? 'speechmatics' : 'deepgram';
     return [
-      settingRow('Speechmatics API key', 'From portal.speechmatics.com → API Keys. Stored encrypted on this computer.',
-        h('div', { style: 'display:flex;gap:6px' }, key, toggle)),
+      settingRow('Transcription provider', `Used first; if it fails (key rejected, credits or limits used up, unreachable), Glance switches to the other one mid-session.${midSession}`,
+        h('select', { value: primary, disabled: !!S.session, onChange: (e) => patch({ primaryCloudProvider: e.target.value }) },
+          h('option', { value: 'deepgram' }, 'Deepgram (Speechmatics fallback)'), h('option', { value: 'speechmatics' }, 'Speechmatics (Deepgram fallback)'))),
+      h('p', { class: 'meta' }, `Primary: ${PROVIDERS[primary]} • Fallback: ${PROVIDERS[fallback]}`,
+        S.session && S.activeSttProvider ? ` • Transcribing now with ${PROVIDERS[S.activeSttProvider]}` : ''),
+      settingRow('Deepgram API key', 'From console.deepgram.com → API Keys. Stored encrypted on this computer.', keyInput('deepgram', 'DEEPGRAM_API_KEY')),
+      settingRow('Speechmatics API key', 'From portal.speechmatics.com → API Keys. Stored encrypted on this computer.', keyInput('speechmatics', 'SPEECHMATICS_API_KEY')),
       settingRow('Speechmatics region', 'Global connects to the nearest region; choose EU or US to keep audio in that region.',
         h('select', { value: S.speechmaticsRegion, onChange: (e) => patch({ speechmaticsRegion: e.target.value }) },
           h('option', { value: 'global' }, 'Global (Auto)'), h('option', { value: 'eu' }, 'EU'), h('option', { value: 'us' }, 'US'))),
-      h('p', { class: 'meta' }, 'While a session runs, your speech and the other person’s audio are sent to Speechmatics, but only while someone is speaking. ',
-        'A session uses 2 real-time connections (you + them), which is all the free plan allows, so Test Microphone uses local Whisper during a session. ',
-        'If Speechmatics fails (wrong key, credits used up, no connection), Glance switches to local Whisper for the rest of the session.'),
+      h('p', { class: 'meta' }, 'While a session runs, your speech and the other person’s audio are sent to the provider, but only while someone is speaking. ',
+        'A provider without a key is skipped. A session uses 2 real-time connections (you + them), which is all Speechmatics’ free plan allows, so Test Microphone can’t transcribe during a session.'),
     ];
   }
 
   async function audioPage() {
     const devices = await glance.invoke('list-mics').catch(() => []);
-    const cloud = S.transcriptionProvider === 'speechmatics';
     const midSession = S.session ? ' Note: cannot be changed mid-session.' : '';
     const testBtn = h('button', { class: 'btn', onClick: () => {
       if (!micTest) { micTest = true; glance.send('mic-test', true); }
@@ -332,23 +342,20 @@
         h('div', { style: 'margin-top:8px;display:flex;gap:12px;align-items:center' }, testBtn, h('span', { id: 'micSpeech', class: 'meta' }, '○ No speech')),
         h('div', { id: 'audioError', class: 'meta', style: 'color:var(--danger)' }, S.audioError),
         h('div', { id: 'micHeard', class: 'transcript', style: 'margin-top:8px' })),
-      settingRow('Transcription provider', `Local Whisper runs on this computer and works offline. Speechmatics transcribes in the cloud.${midSession}`,
-        h('select', { value: S.transcriptionProvider, disabled: !!S.session, onChange: (e) => patch({ transcriptionProvider: e.target.value }) },
-          h('option', { value: 'local' }, 'Local Whisper (Offline)'), h('option', { value: 'speechmatics' }, 'Speechmatics (Cloud)'))),
-      cloud && speechmaticsSettings(),
+      cloudSettings(midSession),
       settingRow('Transcription language', `Select the language you speak in meetings.${midSession}`,
         h('select', { value: S.transcriptionLanguage, disabled: !!S.session, onChange: (e) => patch({ transcriptionLanguage: e.target.value }) },
           TRANSCRIPTION_LANGS.map(([v, l]) => h('option', { value: v }, l)))),
-      settingRow('Transcription accuracy', `${cloud ? 'Speechmatics model: Standard = "standard", High = "enhanced" (more accurate).' : 'Runs on this computer; audio never leaves it.'}${midSession}`,
+      settingRow('Transcription accuracy', `Speechmatics: Standard or Enhanced (more accurate). Deepgram always uses its most accurate model, Nova-3.${midSession}`,
         h('select', { value: S.transcriptionQuality, disabled: !!S.session, onChange: (e) => patch({ transcriptionQuality: e.target.value }) },
-          h('option', { value: 'standard' }, cloud ? 'Standard' : 'Standard (fast, ~80 MB)'), h('option', { value: 'high' }, cloud ? 'High (enhanced)' : 'High (more accurate, ~250 MB)'))),
+          h('option', { value: 'standard' }, 'Standard'), h('option', { value: 'high' }, 'Enhanced'))),
       settingRow('Output language', 'Your preferred language for AI and meeting notes. Note: changing this mid-session decreases AI quality.',
         h('select', { value: S.outputLanguage, onChange: (e) => patch({ outputLanguage: e.target.value }) }, OUTPUT_LANGS.map(([v, l]) => h('option', { value: v }, l)))),
       h('div', { class: 'card', style: 'margin-top:16px' }, h('b', null, 'Dictating questions with Wispr Flow'),
         h('div', { class: 'meta' }, 'Click the Glance question box, hold your Wispr Flow dictation key, speak, then press Enter (or 📷 to include your screen). ',
           'Wispr types into whatever box has focus, so "Avoid stealing focus" must be off. Meeting audio itself is transcribed by Glance, since Wispr Flow’s developer API is a separate, invite-only service.'))];
   }
-  // The mic test runs in the main process: same recording, speech detection and Whisper as a session.
+  // The mic test runs in the main process: same recording, speech detection and Speechmatics as a session.
   function stopMicTest() {
     if (!micTest) return;
     glance.send('mic-test', false);

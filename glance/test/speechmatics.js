@@ -113,7 +113,7 @@ function mockServer({ delayStart = 0, rejectStatus = 0 } = {}) {
     wss.close();
   }
 
-  // 3. Errors that should make Glance fall back to Whisper.
+  // 3. Errors that end the stream (reported to the user).
   for (const [name, setup, type] of [
     ['bad key at the handshake (401)', { rejectStatus: 401 }, 'not_authorised'],
     ['quota error from the server', {}, 'quota_exceeded'],

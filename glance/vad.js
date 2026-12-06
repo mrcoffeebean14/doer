@@ -1,4 +1,5 @@
-// Speech detection with Silero VAD, cutting audio into sentences for Whisper. Same model family and the same
+// Speech detection with Silero VAD: decides which audio is speech (only that is sent to Speechmatics) and where
+// a sentence ends. Same model family and the same
 // settings as the original app (speech ≥ 0.3, silence < 0.25, 800 ms lead-in, 1.4 s pause ends a sentence,
 // sentences shorter than 400 ms are ignored). Runs in the main process on 32 ms frames at 16 kHz.
 const FRAME = 512;
@@ -7,7 +8,7 @@ const POSITIVE = 0.3, NEGATIVE = 0.25;
 const PRE_PAD = Math.round(800 / FRAME_MS);
 const REDEMPTION = Math.round(1400 / FRAME_MS);
 const MIN_SPEECH = Math.round(400 / FRAME_MS);
-const MAX_FRAMES = Math.round(28000 / FRAME_MS); // Whisper reads 30 s windows
+const MAX_FRAMES = Math.round(28000 / FRAME_MS); // a sentence is cut after 28 s of nonstop speech
 
 let model = null;
 function loadVad(cacheDir) {

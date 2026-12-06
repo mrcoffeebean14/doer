@@ -10,8 +10,8 @@ pub struct Aec(LinearPipeline);
 impl Aec {
     pub fn new() -> Self {
         let f = AudioFormat::ten_ms(RATE, 1);
-        // Echo cancellation only (+ the high-pass it expects). Whisper does its own job on noise and
-        // level; the suppressor, gain control and post filter only colour the voice it hears.
+        // Echo cancellation only (+ the high-pass it expects). The speech recogniser copes with
+        // noise and level; the suppressor, gain control and post filter only colour the voice it hears.
         let p = linear::builder(f, f)
             .enable_gain_controller2(false)
             .enable_noise_suppression(false)

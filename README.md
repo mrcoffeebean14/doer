@@ -17,19 +17,20 @@ Glance has three layers.
 - Offers to start listening when a meeting starts.
 - Updates itself from GitHub Releases.
 - **Chat bridge** ([glance/chat-bridge.js](glance/chat-bridge.js)): drives a hidden window logged in to ChatGPT or Claude, selected by chat ID. No API key needed. The page selectors may need fixing when either site changes its markup.
-- **Local speech-to-text**: Silero VAD ([glance/vad.js](glance/vad.js)) cuts audio into sentences, and Whisper ([glance/transcriber.js](glance/transcriber.js)) transcribes them. Audio never leaves the machine.
+- **Transcription:** Deepgram ([glance/deepgram.js](glance/deepgram.js)) and Speechmatics ([glance/speechmatics.js](glance/speechmatics.js)) real-time, one primary and the other as automatic fallback ([glance/stt-router.js](glance/stt-router.js)). Silero VAD ([glance/vad.js](glance/vad.js)) runs locally first and decides what to send: audio goes out only while someone is speaking, and when they stop, the utterance is closed so its words arrive promptly.
 
 **Screen UI** (plain HTML: [chat.html](glance/chat.html), [control.html](glance/control.html), [dashboard.html](glance/dashboard.html)): the live transcript, AI answers, past sessions and settings.
 
-Whisper and VAD models are downloaded on first use (about 80 MB for standard quality, about 250 MB for high).
+### Transcription setup
 
-### Speechmatics (optional, cloud)
+In Audio Settings, choose the primary provider (Deepgram or Speechmatics) and add API keys. Keys are stored encrypted, or can be set as `DEEPGRAM_API_KEY` / `SPEECHMATICS_API_KEY`.
 
-Under Audio Settings you can switch the transcription provider to Speechmatics real-time ([glance/speechmatics.js](glance/speechmatics.js)). You need an API key, entered there (stored encrypted) or set as `SPEECHMATICS_API_KEY`.
-
-- **Only speech is sent:** Silero VAD still runs locally, and audio goes to Speechmatics only while someone is speaking. When they stop, the utterance is closed so its words arrive promptly.
-- **Connections:** a session uses two connections (you + them), which is the free plan's limit, so Test Microphone uses local Whisper while a session runs.
-- **Fallback:** if Speechmatics fails (rejected key, quota or credits used up, no connection), the session switches to local Whisper and says so.
+- **Failover:** if the primary fails mid-session (key rejected, out of credit, quota or rate limit, unreachable), the session switches to the other provider and says so. The utterance in progress is replayed there, so it isn't lost. A provider without a key is skipped, and changing a key mid-session retries from the primary.
+- **No provider left:** without any working provider the session still runs (asking about the screen works) but has no transcript.
+- **Brief drops:** short disconnects reconnect on their own.
+- **Models:** Deepgram uses Nova-3. Speechmatics uses Standard or Enhanced, following the accuracy setting.
+- **Connections:** a session uses two connections (you + them), which is Speechmatics' free-plan limit, so Test Microphone can't transcribe while a session runs.
+- **Model download:** the VAD model (about 2 MB) is downloaded on first use.
 
 ## Run
 

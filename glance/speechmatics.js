@@ -13,6 +13,7 @@ const MAX_BUFFER = RATE * 5;  // samples held while (re)connecting; older audio 
 const FLUSH_TIMEOUT = 1500;   // flush() never holds an Ask up longer than this
 const CLOSE_TIMEOUT = 2500;   // close() waits this long for the last words
 const PING_MS = 30000;        // the server ends a session after 3 min with no audio and no ping/pong
+const MAX_DROPS = 3;          // recoverable drops in a row (with no words in between) before giving up
 
 // Error types worth reconnecting after (only once a session had started). Anything else ends the stream:
 // a wrong key, no credit left, over the concurrency limit, or a config the server won't take.
@@ -37,13 +38,13 @@ function createStream({
   apiKey, region = 'global', url = REGIONS[region] ?? REGIONS.global, language = 'en-US', operatingPoint = 'standard',
   onTranscript, onError = () => {}, onStatus = () => {},
 }) {
-  let ws = null, started = false, lastError = null, ping = null;
+  let ws = null, started = false, lastError = null, ping = null, drops = 0;
   let dead = false, closing = null, finishClose = null;
   let buffer = [], buffered = 0, seqNo = 0;
   let text = '', sentSinceFlush = false, flushing = null, flushWaiters = [];
 
   // Speechmatics sends finished words a few at a time; they're joined into one line per sentence/utterance.
-  const emit = () => { const t = text.trim(); text = ''; if (t) onTranscript(t); };
+  const emit = () => { const t = text.trim(); text = ''; if (t) { drops = 0; onTranscript(t); } };
   const settleFlush = () => { flushWaiters.splice(0).forEach((r) => r()); flushing = null; };
 
   function teardown() {
@@ -70,8 +71,8 @@ function createStream({
     started = false; seqNo = 0; lastError = null;
     ws = new WebSocket(url, { headers: { Authorization: `Bearer ${apiKey}` } });
     ws.on('unexpected-response', (_req, res) => fail(Object.assign(
-      new Error(res.statusCode === 401 ? 'Speechmatics: the API key was rejected' : `Speechmatics refused the connection (HTTP ${res.statusCode})`),
-      { type: res.statusCode === 401 ? 'not_authorised' : 'http_error' })));
+      new Error(res.statusCode === 401 ? 'Speechmatics: the API key was rejected' : `Speechmatics: refused the connection (HTTP ${res.statusCode})`),
+      { provider: 'speechmatics', type: res.statusCode === 401 ? 'not_authorised' : 'http_error', code: res.statusCode })));
     ws.on('open', () => {
       ws.send(JSON.stringify({
         message: 'StartRecognition',
@@ -117,10 +118,10 @@ function createStream({
     ws.on('error', (e) => { lastError ??= { type: 'network', reason: e.message }; });
     ws.on('close', (code) => {
       if (closing || dead) return;
-      const recoverable = started && (lastError ? TRANSIENT.has(lastError.type) : TRANSIENT_CLOSE.has(code));
+      const recoverable = started && (lastError ? TRANSIENT.has(lastError.type) : TRANSIENT_CLOSE.has(code)) && ++drops <= MAX_DROPS;
       if (!recoverable) {
         const why = REASONS[lastError?.type] ?? lastError?.reason ?? `connection closed (code ${code})`;
-        return fail(Object.assign(new Error(`Speechmatics: ${why}`), { type: lastError?.type ?? 'closed', code }));
+        return fail(Object.assign(new Error(`Speechmatics: ${why}`), { provider: 'speechmatics', type: lastError?.type ?? 'closed', code }));
       }
       emit();
       settleFlush();

@@ -1,4 +1,5 @@
-// Boots the real app with test/speech.wav as a fake microphone (5 s loop: a sentence, then a pause) and checks:
+// Boots the real app with test/speech.wav as a fake microphone (5 s loop: a sentence, then a pause) and mock
+// Deepgram / Speechmatics servers (test/mocks.js; Deepgram is the primary), and checks:
 // the sentence reaches the shared transcript; asking mid-sentence still includes that sentence (catch-up);
 // the overlay sits under the pill; ending the session saves it.
 const { app, BrowserWindow } = require('electron');
@@ -7,6 +8,7 @@ const { pathToFileURL } = require('url');
 const bridge = require('../chat-bridge');
 
 require('./fake-native'); // the "mic" plays speech.wav
+const mocks = require('./mocks').installMocks();
 app.setPath('userData', path.join(app.getPath('temp'), `glance-test-${process.pid}`)); // don't touch real settings
 bridge.PROVIDERS.chatgpt = { ...bridge.PROVIDERS.chatgpt, url: (id) => `${pathToFileURL(path.join(__dirname, 'fake-chat.html'))}#${id}` };
 require('../main');
@@ -23,13 +25,14 @@ app.whenReady().then(async () => {
   const state = () => dash.webContents.executeJavaScript('glance.getState()');
   const inChat = (code) => chat.webContents.executeJavaScript(code);
 
-  await dash.webContents.executeJavaScript(`glance.patch({ chatId: 'abc' })`);
+  await mocks.ready;
+  await dash.webContents.executeJavaScript(`glance.patch({ chatId: 'abc', deepgramApiKey: 'dg-key', speechmaticsApiKey: 'sm-key' })`);
   await dash.webContents.executeJavaScript(`glance.send('start-session')`);
 
   // 1. A sentence lands in the transcript.
   let s;
   while (!(s = await state()).session?.transcript.some((l) => /hash ?map/i.test(l.text))) {
-    if (s.transcriberStatus?.includes('failed')) return fail(s.transcriberStatus);
+    if (s.transcriberStatus) return fail(s.transcriberStatus);
     await sleep(300);
   }
   console.log(`transcript: ${s.session.transcript.map((l) => `${l.role}: ${l.text}`).join(' | ')}`);
@@ -53,7 +56,7 @@ app.whenReady().then(async () => {
   if (!control.isVisible() || !chat.isVisible()) return fail('overlay windows should show during a session');
   if (Math.abs(b.y - (c.y + c.height + 6)) > 2 || Math.abs(b.x + b.width / 2 - (c.x + c.width / 2)) > 2) return fail('chat should hang under the pill');
   await dash.webContents.executeJavaScript(`glance.send('end-session')`);
-  await sleep(500);
+  while ((await state()).session) await sleep(100);
   const list = await dash.webContents.executeJavaScript(`glance.invoke('list-sessions')`);
   if (list.length !== 1) return fail(`expected 1 saved session, got ${list.length}`);
 
