@@ -42,6 +42,25 @@ app.whenReady().then(async () => {
     console.log(`partial on flush: "${await transcribe(dir, partial[0])}"`);
 
     assert.strictEqual((await run(new Float32Array(16000 * 3))).length, 0, 'silence -> no sentences');
+
+    // Streaming (Speechmatics): onAudio gets exactly the sentence's audio, silence left out, all of it
+    // before onSpeaking(false) (which is when the app closes the utterance).
+    const events = [];
+    const streamer = createSegmenter(dir, {
+      onAudio: (a) => events.push(['audio', a.length]),
+      onSpeaking: (on) => events.push(['speaking', on]),
+      onSegment: (a) => events.push(['segment', a.length]),
+    });
+    const padded = pad(speech, 16000 * 3, 16000 * 3);
+    for (let i = 0; i < padded.length; i += 1600) await streamer.push(padded.subarray(i, i + 1600)); // 100 ms, as the app reads
+    const streamedLen = events.filter(([k]) => k === 'audio').reduce((n, [, len]) => n + len, 0);
+    const segLen = events.find(([k]) => k === 'segment')[1];
+    const lastAudio = events.findLastIndex(([k]) => k === 'audio');
+    const stopped = events.findIndex(([k, v]) => k === 'speaking' && v === false);
+    console.log(`streamed ${(streamedLen / 16000).toFixed(2)} s of ${(padded.length / 16000).toFixed(2)} s`);
+    assert.strictEqual(streamedLen, segLen, 'the streamed audio is the sentence, lead-in and tail included');
+    assert.ok(streamedLen < padded.length - 16000 * 4, 'the silence around it is not streamed');
+    assert.ok(lastAudio < stopped, 'all audio is handed over before speaking ends');
     console.log('PASS');
     app.exit(0);
   } catch (e) {

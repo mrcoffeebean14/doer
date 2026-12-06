@@ -1,7 +1,7 @@
 // Main process. Mirrors the original's structure: one shared state, and windows/shortcuts/tray derived from it.
 const {
   app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen,
-  Tray, Menu, nativeImage, nativeTheme, clipboard, Notification,
+  Tray, Menu, nativeImage, nativeTheme, clipboard, Notification, safeStorage,
 } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const bridge = require('./chat-bridge');
 const transcriber = require('./transcriber');
 const vad = require('./vad');
+const speechmatics = require('./speechmatics');
 // Rust (native/): speaker + mic recording with echo removal, meeting detection, capture-hiding check. Windows only.
 const native = require('./native/glance-native.node');
 
@@ -44,6 +45,10 @@ const PERSISTED = {
   transcriptionLanguage: 'en-US', transcriptionQuality: 'standard', outputLanguage: 'en-US', micDeviceId: 'default',
   micProcessing: true, // echo cancellation: removes what the speakers play from the mic (native AEC3)
   detectMeetings: true, // offer to start listening when Zoom / Teams / Meet starts using the mic
+  // 'local': Whisper on this computer. 'speechmatics': Speechmatics real-time (cloud), with Whisper as the fallback.
+  transcriptionProvider: 'local',
+  speechmaticsApiKey: '', // stored encrypted (see sealKey); falls back to the SPEECHMATICS_API_KEY env var
+  speechmaticsRegion: 'global', // 'global' | 'eu' | 'us'
   modes: [], activeModeId: null,
 };
 const RUNTIME = {
@@ -52,18 +57,28 @@ const RUNTIME = {
   chatWindowIsExpanded: false, isChatMoreMenuOpen: false, isChatModesMenuOpen: false,
   isChatRunning: false, isRecordingShortcut: false, isCapturingScreenshot: false,
   session: null, showSessionInactivityModal: false, transcriberStatus: null,
-  audioError: null, captureLeak: false,
+  audioError: null, captureLeak: false, speechmaticsEnvKey: !!process.env.SPEECHMATICS_API_KEY,
 };
 
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fallback; } };
 let state = { ...PERSISTED, ...readJson(STATE_FILE, {}), ...RUNTIME };
 state.shortcuts = { ...DEFAULT_SHORTCUTS, ...state.shortcuts };
 
+// The Speechmatics key is kept encrypted on disk (Windows DPAPI through safeStorage) and plain in memory.
+// safeStorage only works once the app is ready: the key is opened in app.whenReady, before anything uses it.
+const sealKey = (k) => (!k || k.startsWith('enc:') ? k : `enc:${safeStorage.encryptString(k).toString('base64')}`);
+function openKey(k) {
+  if (!k?.startsWith('enc:')) return k ?? '';
+  try { return safeStorage.decryptString(Buffer.from(k.slice(4), 'base64')); } catch { return ''; }
+}
+const speechmaticsKey = () => state.speechmaticsApiKey || process.env.SPEECHMATICS_API_KEY || '';
+
 function patch(p) {
   state = { ...state, ...p };
   if (!state.showChat) Object.assign(state, { isChatMoreMenuOpen: false, isChatModesMenuOpen: false });
   if (!state.session) state.showSessionInactivityModal = false;
   const saved = Object.fromEntries(Object.keys(PERSISTED).map((k) => [k, state[k]]));
+  saved.speechmaticsApiKey = sealKey(state.speechmaticsApiKey);
   fs.writeFileSync(STATE_FILE, JSON.stringify(saved, null, 2));
   update();
 }
@@ -264,40 +279,95 @@ function startSession() {
   if (state.session || !loaded) return;
   messages = [];
   emitMessages();
+  const wantsCloud = state.transcriptionProvider === 'speechmatics';
+  const cloud = wantsCloud && !!speechmaticsKey();
   patch({
     session: {
       id: crypto.randomUUID(), createdAt: Date.now(), modeId: state.activeModeId,
       language: state.transcriptionLanguage, quality: state.transcriptionQuality, transcript: [],
+      provider: cloud ? 'speechmatics' : 'local',
     },
     showChat: true, chatWindowIsExpanded: false,
   });
   startSegmenters(state.session);
   syncAudio();
-  patch({ transcriberStatus: 'Loading speech models (first time downloads them)…' });
-  Promise.all([transcriber.load(MODELS_DIR, state.transcriptionLanguage, state.transcriptionQuality), vad.loadVad(MODELS_DIR)])
-    .then(() => patch({ transcriberStatus: null }))
-    .catch((e) => patch({ transcriberStatus: `Speech model failed: ${e.message}` }));
+  // Speechmatics sessions load only the VAD (the "who is talking" dots + deciding what audio to send).
+  loadSpeechModels(state.session, {
+    whisper: !cloud,
+    note: wantsCloud && !cloud ? 'No Speechmatics API key set (Audio Settings), so this session uses local Whisper.' : null,
+  });
   bumpActivity();
 }
 
-// ---------------------------------------------------------------- audio → sentences → transcript
-let segmenters = null;      // { me, them }: raw audio in, finished sentences out
-const inflight = new Set(); // transcriptions not finished yet
+function loadSpeechModels(s, { whisper, note = null }) {
+  patch({ transcriberStatus: note ?? (whisper ? 'Loading speech models (first time downloads them)…' : null) });
+  Promise.all([whisper && transcriber.load(MODELS_DIR, s.language, s.quality), vad.loadVad(MODELS_DIR)])
+    .then(() => {
+      if (state.session?.id !== s.id) return;
+      if (!note) patch({ transcriberStatus: null });
+      // A note stays up for a while, then clears if nothing replaced it.
+      else setTimeout(() => state.transcriberStatus === note && patch({ transcriberStatus: null }), 15000);
+    })
+    .catch((e) => patch({ transcriberStatus: `Speech model failed: ${e.message}` }));
+}
 
-function startSegmenters(s) {
-  segmenters = Object.fromEntries(['me', 'them'].map((role) => [role, vad.createSegmenter(MODELS_DIR, {
-    onSpeaking: (on) => send(chat, 'voice-activity', { role, on }),
+// ---------------------------------------------------------------- audio → sentences → transcript
+// A listener turns one audio source into transcript lines. Silero VAD always runs: it drives the "who is
+// talking" dots and cuts sentences. The words come from either
+// - local Whisper: one transcription per finished sentence, or
+// - Speechmatics: audio is streamed while someone speaks and silence isn't sent (saves credits); when the
+//   VAD hears the speaker stop, the utterance is closed (ForceEndOfUtterance) so its words arrive promptly.
+// After a Speechmatics failure (key, quota, network…) the listener carries on with Whisper.
+let segmenters = null;      // { me, them } listeners of the running session
+const inflight = new Set(); // Whisper transcriptions not finished yet
+
+function createListener({ cloud, language, quality, onSpeaking, onLine, onCloudError, onWhisperError }) {
+  let stream = cloud ? speechmatics.createStream({
+    apiKey: speechmaticsKey(), region: state.speechmaticsRegion, language,
+    operatingPoint: quality === 'high' ? 'enhanced' : 'standard',
+    onTranscript: onLine,
+    onError: (e) => { stream = null; onCloudError(e); },
+  }) : null;
+  const seg = vad.createSegmenter(MODELS_DIR, {
+    onSpeaking: (on) => { onSpeaking(on); if (!on) stream?.flush(); },
+    onAudio: cloud ? (audio) => stream?.push(audio) : null,
     onSegment: (audio) => {
-      const job = transcriber.transcribe(MODELS_DIR, audio, s.language, s.quality)
-        .then((text) => {
-          if (!text || state.session?.id !== s.id) return;
-          patch({ session: { ...state.session, transcript: [...state.session.transcript, { role, text, createdAt: Date.now() }] } });
-          bumpActivity();
-        })
-        .catch((e) => patch({ transcriberStatus: `Transcription failed: ${e.message}` }))
+      if (stream) return;
+      const job = transcriber.transcribe(MODELS_DIR, audio, language, quality)
+        .then(onLine, onWhisperError)
         .finally(() => inflight.delete(job));
       inflight.add(job);
     },
+  });
+  return {
+    push: seg.push,
+    // Ends the sentence being spoken now and waits for its words (Speechmatics; Whisper is awaited via inflight).
+    flush: async () => { await seg.flush(); await stream?.flush(); },
+    // Switch to Whisper from here on.
+    useLocal: () => { const s = stream; stream = null; return s?.close(); },
+    // EndOfStream + disconnect, so no Speechmatics session is left open.
+    close: () => stream?.close(),
+  };
+}
+
+function startSegmenters(s) {
+  let fellBack = false;
+  const fallBack = (e) => {
+    if (fellBack || state.session?.id !== s.id) return;
+    fellBack = true;
+    Object.values(segmenters ?? {}).forEach((l) => l.useLocal());
+    loadSpeechModels(s, { whisper: true, note: `${e.message}. Using local Whisper for the rest of this session.` });
+  };
+  segmenters = Object.fromEntries(['me', 'them'].map((role) => [role, createListener({
+    cloud: s.provider === 'speechmatics', language: s.language, quality: s.quality,
+    onSpeaking: (on) => send(chat, 'voice-activity', { role, on }),
+    onLine: (text) => {
+      if (!text || state.session?.id !== s.id) return;
+      patch({ session: { ...state.session, transcript: [...state.session.transcript, { role, text, createdAt: Date.now() }] } });
+      bumpActivity();
+    },
+    onCloudError: fallBack,
+    onWhisperError: (e) => patch({ transcriberStatus: `Transcription failed: ${e.message}` }),
   })]));
 }
 
@@ -329,11 +399,17 @@ async function catchUpAudio() {
   await Promise.race([Promise.all(inflight), new Promise((r) => setTimeout(r, 8000))]);
 }
 
-function endSession() {
-  const s = state.session;
-  if (!s) return;
+let ending = false;
+async function endSession() {
+  if (!state.session || ending) return;
+  ending = true;
+  const listeners = Object.values(segmenters);
   segmenters = null;
   syncAudio();
+  // Let Speechmatics deliver the last words (at most a few seconds) and free its sessions.
+  await Promise.all(listeners.map((l) => l.close()));
+  ending = false;
+  const s = state.session;
   fs.mkdirSync(SESSIONS_DIR, { recursive: true });
   const mode = state.modes.find((m) => m.id === s.modeId);
   fs.writeFileSync(path.join(SESSIONS_DIR, `${s.id}.json`), JSON.stringify({
@@ -494,12 +570,24 @@ ipcMain.handle('list-mics', () => native.listInputDevices());
 // Audio settings → Test Microphone: the same speech detection + Whisper a session uses, reported live.
 let micTest = null;
 ipcMain.on('mic-test', (_e, on) => {
-  if (!on) { micTest?.flush(); micTest = null; syncAudio(); return; }
-  micTest = vad.createSegmenter(MODELS_DIR, {
+  const previous = micTest;
+  micTest = null;
+  previous?.flush().then(() => previous.close()); // keep its last words, then free its Speechmatics session
+  if (!on) { syncAudio(); return; }
+  const heard = (t) => send(dashboard, 'mic-test-heard', t);
+  // A running session already holds Speechmatics' 2 free concurrent sessions (me + them), so the test
+  // uses local Whisper then. Otherwise it tests the selected provider (one session).
+  const wantsCloud = state.transcriptionProvider === 'speechmatics';
+  const cloud = wantsCloud && !!speechmaticsKey() && !state.session;
+  if (wantsCloud && !cloud) {
+    heard(state.session ? 'A session is using Speechmatics, so this test uses local Whisper.' : 'No Speechmatics API key set, so this test uses local Whisper.');
+  }
+  const test = micTest = createListener({
+    cloud, language: state.transcriptionLanguage, quality: state.transcriptionQuality,
     onSpeaking: (speaking) => send(dashboard, 'mic-test-speaking', speaking),
-    onSegment: (audio) => transcriber.transcribe(MODELS_DIR, audio, state.transcriptionLanguage, state.transcriptionQuality)
-      .then((t) => send(dashboard, 'mic-test-heard', t || '(speech detected, but no words recognised)'))
-      .catch((e) => send(dashboard, 'mic-test-heard', `Transcription failed: ${e.message}`)),
+    onLine: (t) => heard(t || '(speech detected, but no words recognised)'),
+    onCloudError: (e) => { heard(`${e.message}. Testing with local Whisper instead.`); test.useLocal(); },
+    onWhisperError: (e) => heard(`Transcription failed: ${e.message}`),
   });
   syncAudio({ restart: true }); // picks up the mic chosen in the dashboard
 });
@@ -539,6 +627,7 @@ function checkMeetings() {
 }
 
 app.whenReady().then(() => {
+  state.speechmaticsApiKey = openKey(state.speechmaticsApiKey);
   app.setAppUserModelId('com.glance.app'); // = build.appId; Windows toasts need it
   createWindows();
   update();
@@ -555,6 +644,8 @@ app.on('second-instance', () => openDashboard());
 app.on('before-quit', () => {
   quitting = true;
   native.stopCapture();
+  // Best effort: sends EndOfStream; the sockets close with the process either way, which ends the sessions.
+  [...Object.values(segmenters ?? {}), micTest].forEach((l) => l?.close());
   for (const w of BrowserWindow.getAllWindows()) w.destroy(); // overlays are closable: false
 });
 app.on('will-quit', () => globalShortcut.unregisterAll());

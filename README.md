@@ -23,6 +23,14 @@ Glance has three layers.
 
 Whisper and VAD models are downloaded on first use (about 80 MB for standard quality, about 250 MB for high).
 
+### Speechmatics (optional, cloud)
+
+Under Audio Settings you can switch the transcription provider to Speechmatics real-time ([glance/speechmatics.js](glance/speechmatics.js)). You need an API key, entered there (stored encrypted) or set as `SPEECHMATICS_API_KEY`.
+
+- **Only speech is sent:** Silero VAD still runs locally, and audio goes to Speechmatics only while someone is speaking. When they stop, the utterance is closed so its words arrive promptly.
+- **Connections:** a session uses two connections (you + them), which is the free plan's limit, so Test Microphone uses local Whisper while a session runs.
+- **Fallback:** if Speechmatics fails (rejected key, quota or credits used up, no connection), the session switches to local Whisper and says so.
+
 ## Run
 
 Requires Node.js, plus Rust with the MSVC toolchain (`rustup default stable-msvc`) to build the native module.

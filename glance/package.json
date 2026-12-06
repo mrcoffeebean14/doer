@@ -6,7 +6,7 @@
   "scripts": {
     "start": "npm run build:native && electron .",
     "build:native": "cargo build --release --manifest-path native/Cargo.toml && node -e \"require('fs').copyFileSync('native/target/release/glance_native.dll','native/glance-native.node')\"",
-    "test": "cargo test --release --manifest-path native/Cargo.toml && electron test/run.js && electron test/asr.js && electron test/session.js && electron test/ask.js",
+    "test": "cargo test --release --manifest-path native/Cargo.toml && node test/speechmatics.js && electron test/run.js && electron test/asr.js && electron test/session.js && electron test/session-speechmatics.js && electron test/ask.js",
     "dist": "npm run build:native && electron-builder --win nsis --publish never",
     "release": "npm run build:native && electron-builder --win nsis --publish always"
   },

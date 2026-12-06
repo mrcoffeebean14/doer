@@ -22,18 +22,33 @@ function loadVad(cacheDir) {
 }
 
 // One per audio source (each keeps its own model state). onSegment(Float32Array) gets each finished sentence.
-function createSegmenter(cacheDir, { onSegment, onSpeaking = () => {} }) {
+// onAudio(Float32Array), optional, gets the speech as it happens (lead-in included, silence left out), for
+// streaming recognisers; a sentence's audio has all been handed over before its onSpeaking(false).
+function createSegmenter(cacheDir, { onSegment = () => {}, onSpeaking = () => {}, onAudio = null }) {
   let carry = new Float32Array(0), frames = [], speaking = false, speech = 0, redemption = 0, state = null;
   let chain = Promise.resolve();
+  let streamed = 0, outgoing = []; // frames of the current sentence already given to onAudio / waiting to be
+
+  const sendAudio = () => {
+    if (!outgoing.length) return;
+    const out = new Float32Array(outgoing.length * FRAME);
+    outgoing.forEach((f, i) => out.set(f, i * FRAME));
+    outgoing = [];
+    onAudio(out);
+  };
 
   const end = () => {
+    if (onAudio && speaking) {
+      while (streamed < frames.length) outgoing.push(frames[streamed++]); // the sentence's last frames
+      sendAudio();
+    }
     if (speaking && speech >= MIN_SPEECH) {
       const out = new Float32Array(frames.length * FRAME);
       frames.forEach((f, i) => out.set(f, i * FRAME));
       onSegment(out);
     }
     if (speaking) onSpeaking(false);
-    frames = []; speaking = false; speech = 0; redemption = 0;
+    frames = []; speaking = false; speech = 0; redemption = 0; streamed = 0;
   };
 
   async function step(chunk) {
@@ -55,10 +70,12 @@ function createSegmenter(cacheDir, { onSegment, onSpeaking = () => {} }) {
         redemption = 0;
         if (!speaking) { speaking = true; onSpeaking(true); }
       } else if (speaking && p < NEGATIVE && ++redemption >= REDEMPTION) end();
+      if (onAudio && speaking) while (streamed < frames.length) outgoing.push(frames[streamed++]);
       if (!speaking && frames.length > PRE_PAD) frames.shift();
       if (speaking && frames.length >= MAX_FRAMES) end();
     }
     carry = all.slice(i);
+    if (onAudio) sendAudio();
   }
 
   return {
