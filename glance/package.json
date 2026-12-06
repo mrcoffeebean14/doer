@@ -4,13 +4,30 @@
   "private": true,
   "main": "main.js",
   "scripts": {
-    "start": "electron .",
-    "test": "electron test/run.js && electron test/asr.js && electron test/session.js && electron test/ask.js"
+    "start": "npm run build:native && electron .",
+    "build:native": "cargo build --release --manifest-path native/Cargo.toml && node -e \"require('fs').copyFileSync('native/target/release/glance_native.dll','native/glance-native.node')\"",
+    "test": "cargo test --release --manifest-path native/Cargo.toml && electron test/run.js && electron test/asr.js && electron test/session.js && electron test/ask.js",
+    "dist": "npm run build:native && electron-builder --win nsis --publish never",
+    "release": "npm run build:native && electron-builder --win nsis --publish always"
   },
   "devDependencies": {
-    "electron": "^45.6.1"
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.3.2"
+    "@huggingface/transformers": "^4.3.2",
+    "electron-updater": "^6.8.11"
+  },
+  "build": {
+    "appId": "com.glance.app",
+    "productName": "Glance",
+    "files": [
+      "*.js", "*.html", "native/glance-native.node", "!test", "!**/*.map",
+      "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"
+    ],
+    "asarUnpack": ["native/glance-native.node", "node_modules/onnxruntime-node/**"],
+    "win": { "target": "nsis" },
+    "publish": { "provider": "github", "owner": "mrcoffeebean14", "repo": "doer" }
   }
 }

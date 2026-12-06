@@ -50,7 +50,6 @@
   .modes section { flex: 1; min-width: 0; }
   .badge { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: #e0f2fe; color: #0369a1; }
   .section { display: grid; grid-template-columns: 1fr 2fr auto; gap: 8px; margin-bottom: 6px; }
-  meter { width: 100%; height: 10px; }
   .modal { position: fixed; inset: 0; background: #0008; display: grid; place-items: center; }
   .modal .card { width: 380px; }
   [hidden] { display: none !important; }
@@ -176,6 +175,7 @@
       settingRow('Hide widget when hiding Glance', 'When hiding Glance, hide everything rather than just the chat window',
         sw(S.hideChatHidesControlWindow, () => patch({ hideChatHidesControlWindow: !S.hideChatHidesControlWindow }), 'Hide widget')),
       settingRow('Undetectability', 'Hide Glance from screen sharing and recordings', sw(S.isInvisible, () => patch({ isInvisible: !S.isInvisible }), 'Undetectability')),
+      S.captureLeak && h('div', { class: 'meta', style: 'color:var(--danger)' }, 'Windows didn’t confirm the hiding: Glance may still show up in screen shares on this version of Windows (it needs Windows 10 version 2004 or later).'),
       S.isInvisible && settingRow('Avoid stealing focus', 'Keeps keyboard focus in your current app, to remain undetectable to apps that monitor active focus. Typing in the chat is disabled.',
         sw(S.noFocusWhenInvisible, () => patch({ noFocusWhenInvisible: !S.noFocusWhenInvisible }), 'Avoid stealing focus')),
       settingRow('Glance Version', null, h('span', { class: 'meta' }, S.appVersion))],
@@ -289,24 +289,24 @@
 
   // ---------- audio
   async function audioPage() {
-    const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
-    const meter = h('meter', { min: 0, max: 1, value: 0 });
+    const devices = await glance.invoke('list-mics').catch(() => []);
     const testBtn = h('button', { class: 'btn', onClick: () => {
-      if (!micTest) return startMicTest(meter, testBtn);
-      stopMicTest(); // keep the results on screen
-      testBtn.textContent = 'Test Microphone';
-      meter.value = 0;
+      if (!micTest) { micTest = true; glance.send('mic-test', true); }
+      else stopMicTest(); // keeps the results on screen
+      testBtn.textContent = micTest ? 'Stop Testing' : 'Test Microphone';
     } }, micTest ? 'Stop Testing' : 'Test Microphone');
     return [h('h1', null, 'Audio Settings'), h('p', { class: 'sub' }, 'Test your audio input before you hop into a call.'),
       settingRow('Microphone Source', null, h('select', { value: S.micDeviceId, onChange: (e) => patch({ micDeviceId: e.target.value }) },
         h('option', { value: 'default' }, 'Default microphone'),
-        devices.map((d, i) => h('option', { value: d.deviceId }, d.label || `Microphone ${i + 1}`)))),
-      settingRow('Voice processing', 'Echo cancellation, noise suppression and auto gain on your mic. If your voice is missing from the transcript, turn this off (the mic is then recorded raw) and wear headphones so the other person isn’t picked up as you. Applies to the next session.',
-        sw(S.micProcessing, () => patch({ micProcessing: !S.micProcessing }), 'Voice processing')),
+        devices.map((d) => h('option', { value: d.id }, d.name)))),
+      settingRow('Echo cancellation', 'Removes what your speakers play from your mic, so the other person isn’t transcribed as you when you’re not wearing headphones. If your voice goes missing from the transcript, turn it off and wear headphones.',
+        sw(S.micProcessing, () => patch({ micProcessing: !S.micProcessing }), 'Echo cancellation')),
+      settingRow('Detect meetings', 'When Zoom, Teams or Google Meet starts using your mic, offer to start listening. No notification while Undetectability is on.',
+        sw(S.detectMeetings, () => patch({ detectMeetings: !S.detectMeetings }), 'Detect meetings')),
       h('div', { class: 'card' },
         h('div', { class: 'meta' }, 'Click Test Microphone and say a full sentence. "Speech detected" should light up and your words should appear below — this is exactly what a session hears.'),
-        meter,
         h('div', { style: 'margin-top:8px;display:flex;gap:12px;align-items:center' }, testBtn, h('span', { id: 'micSpeech', class: 'meta' }, '○ No speech')),
+        h('div', { id: 'audioError', class: 'meta', style: 'color:var(--danger)' }, S.audioError),
         h('div', { id: 'micHeard', class: 'transcript', style: 'margin-top:8px' })),
       settingRow('Transcription language', S.session ? 'Select the language you speak in meetings. Note: cannot be changed mid-session.' : 'Select the language you speak in meetings.',
         h('select', { value: S.transcriptionLanguage, disabled: !!S.session, onChange: (e) => patch({ transcriptionLanguage: e.target.value }) },
@@ -320,35 +320,11 @@
         h('div', { class: 'meta' }, 'Click the Glance question box, hold your Wispr Flow dictation key, speak, then press Enter (or 📷 to include your screen). ',
           'Wispr types into whatever box has focus, so "Avoid stealing focus" must be off. Meeting audio itself is transcribed by Glance, since Wispr Flow’s developer API is a separate, invite-only service.'))];
   }
-  // Same mic settings and same pipeline (speech detection + Whisper in the main process) as a session.
-  async function startMicTest(meter, btn) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: {
-        deviceId: S.micDeviceId !== 'default' ? { exact: S.micDeviceId } : undefined,
-        echoCancellation: S.micProcessing, noiseSuppression: S.micProcessing, autoGainControl: S.micProcessing,
-      } });
-      const ctx = new AudioContext({ sampleRate: 16000 });
-      const src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1);
-      node.onaudioprocess = (e) => {
-        const d = Float32Array.from(e.inputBuffer.getChannelData(0));
-        meter.value = Math.min(1, Math.sqrt(d.reduce((s, v) => s + v * v, 0) / d.length) * 8);
-        glance.send('mic-test-chunk', d);
-      };
-      src.connect(node);
-      node.connect(ctx.destination);
-      glance.send('mic-test', true);
-      micTest = { stream, ctx };
-      btn.textContent = 'Stop Testing';
-    } catch (e) {
-      btn.after(h('div', { class: 'meta', style: 'color:var(--danger)' }, `Unable to access your microphone. ${e.message}`));
-    }
-  }
+  // The mic test runs in the main process: same recording, speech detection and Whisper as a session.
   function stopMicTest() {
     if (!micTest) return;
     glance.send('mic-test', false);
-    micTest.stream.getTracks().forEach((t) => t.stop());
-    micTest.ctx.close();
-    micTest = null;
+    micTest = false;
   }
   glance.on('mic-test-speaking', (on) => {
     const el = document.getElementById('micSpeech');
@@ -403,7 +379,11 @@
   document.getElementById('inactiveEnd').onclick = () => glance.send('end-session');
   document.getElementById('inactiveStay').onclick = () => patch({ showSessionInactivityModal: false });
 
-  glance.on('state', (s) => { S = s; if (!typingInPage() && !micTest) render(); else document.getElementById('inactive').hidden = !S.showSessionInactivityModal; });
+  glance.on('state', (s) => { S = s; if (!typingInPage() && !micTest) render(); else {
+    document.getElementById('inactive').hidden = !S.showSessionInactivityModal;
+    const err = document.getElementById('audioError');
+    if (err) err.textContent = S.audioError ?? '';
+  } });
   glance.on('dashboard-navigate', go);
   glance.getState().then((s) => { S = s; if (!S.chatId) page = 'ai'; render(); });
 </script>

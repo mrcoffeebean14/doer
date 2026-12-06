@@ -4,23 +4,43 @@ A small Electron overlay for Windows that lets you ask a question about what's o
 
 ## How it works
 
-- **Overlay:** a floating window that can be hidden or made invisible, with global shortcuts.
+Glance has three layers.
+
+**Rust native module** ([glance/native/](glance/native/)), Windows only:
+- Records the speakers (the other person, through WASAPI loopback) and your mic, as 16 kHz mono.
+- Removes speaker echo from the mic with a pure-Rust port of WebRTC's AEC3, so the other person isn't transcribed as you when you don't wear headphones.
+- Spots Zoom, Teams or Google Meet using the mic, from Windows' microphone privacy records and window titles.
+- Checks that the overlay really is excluded from screen capture.
+
+**Main process** ([glance/main.js](glance/main.js)):
+- Overlay windows that can be made invisible to screen shares, with global shortcuts and screenshots.
+- Offers to start listening when a meeting starts.
+- Updates itself from GitHub Releases.
 - **Chat bridge** ([glance/chat-bridge.js](glance/chat-bridge.js)): drives a hidden window logged in to ChatGPT or Claude, selected by chat ID. No API key needed. The page selectors may need fixing when either site changes its markup.
-- **Local speech-to-text** ([glance/transcriber.js](glance/transcriber.js)): Whisper via transformers.js. Audio never leaves the machine.
-- **Sentence segmentation** ([glance/vad.js](glance/vad.js)): Silero VAD cuts audio into sentences before transcription.
-- **Screenshots:** sent only on demand, or with every question if you choose that mode.
+- **Local speech-to-text**: Silero VAD ([glance/vad.js](glance/vad.js)) cuts audio into sentences, and Whisper ([glance/transcriber.js](glance/transcriber.js)) transcribes them. Audio never leaves the machine.
+
+**Screen UI** (plain HTML: [chat.html](glance/chat.html), [control.html](glance/control.html), [dashboard.html](glance/dashboard.html)): the live transcript, AI answers, past sessions and settings.
 
 Whisper and VAD models are downloaded on first use (about 80 MB for standard quality, about 250 MB for high).
 
 ## Run
 
-Requires Node.js.
+Requires Node.js, plus Rust with the MSVC toolchain (`rustup default stable-msvc`) to build the native module.
 
 ```
 cd glance
 npm install
-npm start
+npm start        # builds the native module, then starts the app
 ```
+
+## Build an installer and release
+
+```
+npm run dist     # dist/Glance Setup <version>.exe, unsigned
+npm run release  # builds and publishes a GitHub Release; needs GH_TOKEN with repo access
+```
+
+To ship an update, bump `version` in `glance/package.json` and run `npm run release`. Installed copies check every 6 hours and install the update on the next quit. The installer is unsigned, so Windows SmartScreen warns on first install.
 
 ## Default shortcuts
 
@@ -38,5 +58,5 @@ npm start
 
 ```
 cd glance
-npm test
+npm test   # Rust tests (echo cancellation, meeting detection) + the app's Electron tests
 ```

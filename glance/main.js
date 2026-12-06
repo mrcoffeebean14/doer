@@ -1,14 +1,17 @@
 // Main process. Mirrors the original's structure: one shared state, and windows/shortcuts/tray derived from it.
 const {
-  app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen, session: electronSession,
-  Tray, Menu, nativeImage, nativeTheme, clipboard,
+  app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen,
+  Tray, Menu, nativeImage, nativeTheme, clipboard, Notification,
 } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const bridge = require('./chat-bridge');
 const transcriber = require('./transcriber');
 const vad = require('./vad');
+// Rust (native/): speaker + mic recording with echo removal, meeting detection, capture-hiding check. Windows only.
+const native = require('./native/glance-native.node');
 
 if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 
@@ -39,7 +42,8 @@ const PERSISTED = {
   // 'on-demand': a screenshot goes out only with the 📷 button / askWithScreen shortcut. 'always': with every question.
   screenshotMode: 'on-demand', smartMode: false, shortcuts: DEFAULT_SHORTCUTS, theme: 'system', openAtLogin: false,
   transcriptionLanguage: 'en-US', transcriptionQuality: 'standard', outputLanguage: 'en-US', micDeviceId: 'default',
-  micProcessing: true, // Chromium echo cancellation / noise suppression / auto gain on the mic (the original records raw)
+  micProcessing: true, // echo cancellation: removes what the speakers play from the mic (native AEC3)
+  detectMeetings: true, // offer to start listening when Zoom / Teams / Meet starts using the mic
   modes: [], activeModeId: null,
 };
 const RUNTIME = {
@@ -48,6 +52,7 @@ const RUNTIME = {
   chatWindowIsExpanded: false, isChatMoreMenuOpen: false, isChatModesMenuOpen: false,
   isChatRunning: false, isRecordingShortcut: false, isCapturingScreenshot: false,
   session: null, showSessionInactivityModal: false, transcriberStatus: null,
+  audioError: null, captureLeak: false,
 };
 
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fallback; } };
@@ -140,6 +145,9 @@ function updateWindows() {
     if (w.isFocusable() !== focusable) { w.setFocusable(focusable); w.setSkipTaskbar(true); }
   }
   dashboard.setContentProtection(protect);
+  // Ask Windows whether the hiding took (WDA_EXCLUDEFROMCAPTURE needs Windows 10 2004+). Set directly:
+  // update() broadcasts state right after this.
+  state.captureLeak = protect && [control, chat, dashboard].some((w) => !native.isHiddenFromCapture(w.getNativeWindowHandle()));
   const active = !!state.session || state.isAmbientEnabled;
   setVisible(control, active && (state.showChat || !state.hideChatHidesControlWindow));
   setVisible(chat, active && state.showChat);
@@ -264,8 +272,7 @@ function startSession() {
     showChat: true, chatWindowIsExpanded: false,
   });
   startSegmenters(state.session);
-  // userGesture=true: getDisplayMedia (system audio) needs a user activation.
-  chat.webContents.executeJavaScript('startCapture()', true);
+  syncAudio();
   patch({ transcriberStatus: 'Loading speech models (first time downloads them)…' });
   Promise.all([transcriber.load(MODELS_DIR, state.transcriptionLanguage, state.transcriptionQuality), vad.loadVad(MODELS_DIR)])
     .then(() => patch({ transcriberStatus: null }))
@@ -294,6 +301,26 @@ function startSegmenters(s) {
   })]));
 }
 
+// Native recording runs while a session or the mic test needs it. me = mic (echo removed), them = speakers.
+let audioTimer = null;
+function syncAudio({ restart = false } = {}) {
+  const want = !!segmenters || !!micTest;
+  if (audioTimer && (!want || restart)) {
+    clearInterval(audioTimer);
+    audioTimer = null;
+    native.stopCapture();
+    patch({ audioError: null });
+  }
+  if (!want || audioTimer) return;
+  native.startCapture({ micId: state.micDeviceId, echoCancel: state.micProcessing });
+  audioTimer = setInterval(() => {
+    const { me, them, error } = native.read();
+    if (error && error !== state.audioError) patch({ audioError: error });
+    if (me.length) { segmenters?.me.push(me); micTest?.push(me); }
+    if (them.length) segmenters?.them.push(them);
+  }, 100);
+}
+
 // When you ask, end the sentence being spoken right now and wait for pending transcriptions, so the
 // question includes the latest words (the original uploads that unfinished audio for the same reason).
 async function catchUpAudio() {
@@ -305,8 +332,8 @@ async function catchUpAudio() {
 function endSession() {
   const s = state.session;
   if (!s) return;
-  chat.webContents.executeJavaScript('stopCapture()', true);
   segmenters = null;
+  syncAudio();
   fs.mkdirSync(SESSIONS_DIR, { recursive: true });
   const mode = state.modes.find((m) => m.id === s.modeId);
   fs.writeFileSync(path.join(SESSIONS_DIR, `${s.id}.json`), JSON.stringify({
@@ -431,7 +458,9 @@ ipcMain.handle('patch-state', (_e, p) => {
   const clean = Object.fromEntries(Object.entries(p).filter(([k]) => PATCHABLE.has(k)));
   if ('chatId' in clean) clean.chatId = String(clean.chatId).trim().split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
   if (clean.showSessionInactivityModal === false) bumpActivity();
+  const audioChanged = ['micDeviceId', 'micProcessing'].some((k) => k in clean && clean[k] !== state[k]);
   patch(clean);
+  if (audioChanged) syncAudio({ restart: true });
 });
 ipcMain.handle('get-messages', () => messages);
 ipcMain.on('ask', (_e, q) => ask(q));
@@ -460,20 +489,20 @@ ipcMain.on('open-dashboard', (_e, page) => {
 });
 ipcMain.on('start-session', startSession);
 ipcMain.on('end-session', endSession);
-ipcMain.on('audio-chunk', (_e, { role, data }) => segmenters?.[role]?.push(data));
+ipcMain.handle('list-mics', () => native.listInputDevices());
 
 // Audio settings → Test Microphone: the same speech detection + Whisper a session uses, reported live.
 let micTest = null;
 ipcMain.on('mic-test', (_e, on) => {
-  if (!on) { micTest?.flush(); micTest = null; return; }
+  if (!on) { micTest?.flush(); micTest = null; syncAudio(); return; }
   micTest = vad.createSegmenter(MODELS_DIR, {
     onSpeaking: (speaking) => send(dashboard, 'mic-test-speaking', speaking),
     onSegment: (audio) => transcriber.transcribe(MODELS_DIR, audio, state.transcriptionLanguage, state.transcriptionQuality)
       .then((t) => send(dashboard, 'mic-test-heard', t || '(speech detected, but no words recognised)'))
       .catch((e) => send(dashboard, 'mic-test-heard', `Transcription failed: ${e.message}`)),
   });
+  syncAudio({ restart: true }); // picks up the mic chosen in the dashboard
 });
-ipcMain.on('mic-test-chunk', (_e, data) => micTest?.push(data));
 ipcMain.on('login', () => bridge.login(bridge.PROVIDERS[state.provider]));
 ipcMain.handle('list-sessions', () => {
   if (!fs.existsSync(SESSIONS_DIR)) return [];
@@ -491,20 +520,41 @@ ipcMain.handle('generate-notes', (_e, id) => generateNotes(path.basename(id)));
 ipcMain.on('quit-app', () => app.quit());
 
 // ---------------------------------------------------------------- lifecycle
+// Meeting detection: when Zoom / Teams / Meet starts using the mic, offer to start listening. Once per
+// meeting: an app is offered again only after it has let go of the mic.
+let meetingsSeen = new Set(), toast = null; // keep the toast referenced: a collected one loses its click handler
+function checkMeetings() {
+  const now = new Set(native.activeMeetingApps().map((m) => m.app));
+  // No toast while invisible: it would show up in a screen share.
+  if (state.detectMeetings && !state.session && !state.isInvisible && Notification.isSupported()) {
+    const names = { zoom: 'Zoom', teams: 'Teams', meet: 'Google Meet' };
+    for (const a of now) {
+      if (meetingsSeen.has(a)) continue;
+      toast = new Notification({ title: `${names[a]} is using your mic`, body: `Click to start ${PRODUCT} listening.` });
+      toast.on('click', startSession);
+      toast.show();
+    }
+  }
+  meetingsSeen = now;
+}
+
 app.whenReady().then(() => {
-  // System audio: getDisplayMedia gets the screen + Windows loopback audio (the renderer drops the video).
-  electronSession.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
-    desktopCapturer.getSources({ types: ['screen'] })
-      .then(([src]) => cb(src ? { video: src, audio: 'loopback' } : {}))
-      .catch(() => cb({}));
-  });
+  app.setAppUserModelId('com.glance.app'); // = build.appId; Windows toasts need it
   createWindows();
   update();
   screen.on('display-metrics-changed', () => moveControlBy(0, 0));
+  setInterval(checkMeetings, 5000);
+  // Updates come from GitHub Releases (see "build" in package.json); only an installed build can update.
+  if (app.isPackaged) {
+    const check = () => autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+    check();
+    setInterval(check, 6 * 3600e3);
+  }
 });
 app.on('second-instance', () => openDashboard());
 app.on('before-quit', () => {
   quitting = true;
+  native.stopCapture();
   for (const w of BrowserWindow.getAllWindows()) w.destroy(); // overlays are closable: false
 });
 app.on('will-quit', () => globalShortcut.unregisterAll());

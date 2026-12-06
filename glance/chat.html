@@ -102,7 +102,6 @@
   const $ = (id) => document.getElementById(id);
   let S = null;            // shared state
   let messages = [];
-  let localStatus = '';    // capture problems
   let vad = { me: false, them: false };
 
   // ---------- prompts (same quick actions as the original)
@@ -235,7 +234,7 @@
       const lines = S.session.transcript.slice(-2);
       live.replaceChildren(...(lines.length
         ? lines.map((l) => { const d = el('div'); d.append(el('b', null, l.role === 'me' ? 'Me: ' : 'Them: '), l.text); return d; })
-        : [el('div', null, S.transcriberStatus || localStatus || 'Listening… the transcript appears here.')]));
+        : [el('div', null, S.transcriberStatus || S.audioError || 'Listening… the transcript appears here.')]));
     }
 
     const actions = [assistPrompt(), ...QUICK];
@@ -249,7 +248,7 @@
     const st = $('status');
     st.replaceChildren();
     if (S.isChatRunning) st.append(el('span', 'spin'));
-    const msg = S.transcriberStatus || localStatus;
+    const msg = S.transcriberStatus || S.audioError;
     if (msg) st.append(el('span', null, msg));
     if (S.session) {
       for (const role of ['me', 'them']) {
@@ -352,7 +351,7 @@
   $('smart').onclick = () => glance.patch({ smartMode: !S.smartMode });
   $('hideChat').onclick = () => glance.patch({ showChat: false });
 
-  glance.on('state', (s) => { S = s; renderControls(); });
+  glance.on('state', (s) => { S = s; if (!S.session) vad = { me: false, them: false }; renderControls(); });
   glance.on('chat-messages', (m) => { messages = m; renderMessages(); });
   glance.on('chat-update', (m) => {
     const i = messages.findIndex((x) => x.id === m.id);
@@ -379,52 +378,9 @@
   };
   new ResizeObserver(reportHeight).observe($('thread'));
 
-  // ---------- listening: mic = "me", system loopback = "them". Raw 16 kHz audio goes to the main process,
-  // which finds the sentences (Silero VAD) and transcribes them.
-  let stops = [];
-
-  function listen(stream, role) {
-    const ctx = new AudioContext({ sampleRate: 16000 });
-    const src = ctx.createMediaStreamSource(stream);
-    const node = ctx.createScriptProcessor(4096, 1, 1);
-    node.onaudioprocess = (e) => glance.send('audio-chunk', { role, data: Float32Array.from(e.inputBuffer.getChannelData(0)) });
-    src.connect(node);
-    node.connect(ctx.destination); // outputs silence; needed for the processor to run
-    return () => { node.disconnect(); src.disconnect(); ctx.close(); stream.getTracks().forEach((t) => t.stop()); };
-  }
+  // ---------- listening: recording happens in the main process (native/); this only shows who is talking.
   glance.on('voice-activity', ({ role, on }) => { vad[role] = on; renderControls(); });
 
-  // Called by the main process (with a user gesture) when a session starts/ends.
-  async function startCapture() {
-    stopCapture();
-    localStatus = '';
-    const s = S ?? await glance.getState();
-    try {
-      const mic = await navigator.mediaDevices.getUserMedia({ audio: {
-        deviceId: s.micDeviceId && s.micDeviceId !== 'default' ? { exact: s.micDeviceId } : undefined,
-        echoCancellation: s.micProcessing, noiseSuppression: s.micProcessing, autoGainControl: s.micProcessing,
-      } });
-      stops.push(listen(mic, 'me'));
-    } catch (e) {
-      localStatus = `Mic unavailable: ${e.message}`;
-    }
-    try {
-      const sys = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-      sys.getVideoTracks().forEach((t) => t.stop());
-      if (sys.getAudioTracks().length) stops.push(listen(sys, 'them'));
-      else localStatus ||= 'No system audio';
-    } catch (e) {
-      localStatus ||= `System audio unavailable: ${e.message}`;
-    }
-    renderControls();
-  }
-  function stopCapture() {
-    stops.forEach((stop) => stop());
-    stops = [];
-    localStatus = '';
-    vad = { me: false, them: false };
-    renderControls();
-  }
 </script>
 </body>
 </html>
