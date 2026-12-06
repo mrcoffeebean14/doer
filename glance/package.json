@@ -16,18 +16,32 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "ws": "^8.23.1"
   },
   "build": {
     "appId": "com.glance.app",
     "productName": "Glance",
     "files": [
-      "*.js", "*.html", "native/glance-native.node", "!test", "!**/*.map",
+      "*.js",
+      "*.html",
+      "native/glance-native.node",
+      "!test",
+      "!**/*.map",
       "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**",
       "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**"
     ],
-    "asarUnpack": ["native/glance-native.node", "node_modules/onnxruntime-node/**"],
-    "win": { "target": "nsis" },
-    "publish": { "provider": "github", "owner": "mrcoffeebean14", "repo": "doer" }
+    "asarUnpack": [
+      "native/glance-native.node",
+      "node_modules/onnxruntime-node/**"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "mrcoffeebean14",
+      "repo": "doer"
+    }
   }
 }
