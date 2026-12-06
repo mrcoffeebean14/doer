@@ -1,6 +1,6 @@
 # Glance
 
-A small Electron overlay for Windows that lets you ask a question about what's on your screen or what you're hearing, and answers it using your own logged-in ChatGPT or Claude web chat. It's a from-scratch reimplementation modelled on Cluely's behaviour.
+A small Electron overlay for Windows that lets you ask a question about what's on your screen or what you're hearing, and answers it using your own logged-in ChatGPT or Claude web chat.
 
 ## How it works
 
@@ -40,7 +40,3 @@ npm start
 cd glance
 npm test
 ```
-
-## Notes
-
-`*.exe` is git-ignored. The original installer is kept locally for analysis only and is not redistributed.
