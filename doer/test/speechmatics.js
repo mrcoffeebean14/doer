@@ -49,7 +49,8 @@ function mockServer({ delayStart = 0, rejectStatus = 0 } = {}) {
     const { wss, got, url } = mockServer({ delayStart: 300 });
     await new Promise((r) => wss.on('listening', r));
     const lines = [], errors = [];
-    const s = createStream({ apiKey: 'k123', url: url(), language: 'yue-HK', operatingPoint: 'enhanced', onTranscript: (t) => lines.push(t), onError: (e) => errors.push(e) });
+    const partials = [];
+    const s = createStream({ apiKey: 'k123', url: url(), language: 'yue-HK', operatingPoint: 'enhanced', onTranscript: (t) => lines.push(t), onPartial: (t) => partials.push(t), onError: (e) => errors.push(e) });
 
     s.push(new Float32Array([0.1, 0.2]));
     s.push(new Float32Array([0.3]));
@@ -58,7 +59,7 @@ function mockServer({ delayStart = 0, rejectStatus = 0 } = {}) {
     assert.deepStrictEqual(got.json[0], {
       message: 'StartRecognition',
       audio_format: { type: 'raw', encoding: 'pcm_f32le', sample_rate: 16000 },
-      transcription_config: { language: 'yue', model: 'enhanced', max_delay: 1.5 },
+      transcription_config: { language: 'yue', model: 'enhanced', max_delay: 1.5, enable_partials: true },
     });
     await sleep(100);
     assert.strictEqual(got.audio.length, 0, 'no audio before RecognitionStarted');
@@ -69,12 +70,16 @@ function mockServer({ delayStart = 0, rejectStatus = 0 } = {}) {
     await until(() => got.audio.length === 3, 'live audio');
     assert.strictEqual(s.seqNo, 3);
 
-    // Words arrive in pieces and are joined into one line per sentence (is_eos) or utterance.
+    // Words arrive in pieces and are joined into one line per sentence (is_eos) or utterance. Until then the
+    // words in progress (finished + partial) are shown, and cleared once the line is out.
+    got.socket.send(JSON.stringify({ message: 'AddPartialTranscript', metadata: { transcript: 'Hel' }, results: [] }));
     got.socket.send(JSON.stringify({ message: 'AddTranscript', metadata: { transcript: 'Hello ' }, results: [{ type: 'word' }] }));
+    got.socket.send(JSON.stringify({ message: 'AddPartialTranscript', metadata: { transcript: 'the' }, results: [] }));
     got.socket.send(JSON.stringify({ message: 'AddTranscript', metadata: { transcript: 'there.' }, results: [{ type: 'punctuation', is_eos: true }] }));
     got.socket.send(JSON.stringify({ message: 'AddTranscript', metadata: { transcript: '   ' }, results: [] }));
     await until(() => lines.length === 1, 'first line');
     assert.deepStrictEqual(lines, ['Hello there.']);
+    assert.deepStrictEqual(partials.slice(0, 4), ['Hel', 'Hello', 'Hello the', '']);
 
     // flush(): ForceEndOfUtterance, resolves on EndOfUtterance with the words in.
     const t0 = Date.now();

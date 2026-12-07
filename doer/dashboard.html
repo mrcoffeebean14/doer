@@ -155,7 +155,8 @@
           h('button', { class: 'btn danger', onClick: () => doer.send('end-session') }, 'End Session')),
         h('div', { class: 'transcript', style: 'margin-top:8px' },
           S.session.transcript.length ? S.session.transcript.slice(-30).map((l) => h('div', null, h('b', null, l.role === 'me' ? 'Me: ' : 'Them: '), l.text))
-            : h('div', { class: 'meta' }, S.transcriberStatus || 'Listening… speak to see the transcript here.')));
+            : h('div', { class: 'meta' }, S.transcriberStatus || 'Listening… speak to see the transcript here.'),
+          partialRows()));
       const list = await doer.invoke('list-sessions');
       return [h('h1', null, 'Sessions'), h('p', { class: 'sub' }, 'Your past meetings, their chat and transcripts.'), live,
         list.length ? list.map((s) => h('div', { class: 'card session', onClick: () => { detailId = s.id; render(); } },
@@ -414,7 +415,17 @@
   document.getElementById('inactiveEnd').onclick = () => doer.send('end-session');
   document.getElementById('inactiveStay').onclick = () => patch({ showSessionInactivityModal: false });
 
-  doer.on('state', (s) => { S = s; if (!typingInPage() && !micTest) render(); else {
+  // The words being spoken right now (not final yet), greyed out under the live transcript. Updated in place:
+  // they change several times a second, too often to re-render the page.
+  let partials = { me: '', them: '' };
+  const partialRows = () => h('div', { id: 'partials', style: 'opacity:.6;font-style:italic' },
+    ['me', 'them'].filter((r) => partials[r]).map((r) => h('div', null, h('b', null, r === 'me' ? 'Me: ' : 'Them: '), partials[r])));
+  doer.on('transcript-partial', ({ role, text }) => {
+    partials[role] = text;
+    document.getElementById('partials')?.replaceWith(partialRows());
+  });
+
+  doer.on('state', (s) => { S = s; if (!S.session) partials = { me: '', them: '' }; if (!typingInPage() && !micTest) render(); else {
     document.getElementById('inactive').hidden = !S.showSessionInactivityModal;
     const err = document.getElementById('audioError');
     if (err) err.textContent = S.audioError ?? '';

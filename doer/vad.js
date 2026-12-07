@@ -8,7 +8,9 @@ const POSITIVE = 0.3, NEGATIVE = 0.25;
 const PRE_PAD = Math.round(800 / FRAME_MS);
 const REDEMPTION = Math.round(1400 / FRAME_MS);
 const MIN_SPEECH = Math.round(400 / FRAME_MS);
-const MAX_FRAMES = Math.round(28000 / FRAME_MS); // a sentence is cut after 28 s of nonstop speech
+// Without onAudio, a sentence is cut after 28 s of nonstop speech, to keep onSegment's audio bounded. When
+// streaming (onAudio) it isn't: a forced cut there splits a word in half and the recogniser garbles it.
+const MAX_FRAMES = Math.round(28000 / FRAME_MS);
 
 let model = null;
 function loadVad(cacheDir) {
@@ -73,7 +75,10 @@ function createSegmenter(cacheDir, { onSegment = () => {}, onSpeaking = () => {}
       } else if (speaking && p < NEGATIVE && ++redemption >= REDEMPTION) end();
       if (onAudio && speaking) while (streamed < frames.length) outgoing.push(frames[streamed++]);
       if (!speaking && frames.length > PRE_PAD) frames.shift();
-      if (speaking && frames.length >= MAX_FRAMES) end();
+      if (speaking && frames.length >= MAX_FRAMES) {
+        if (onAudio) { frames.splice(0, streamed); streamed = 0; } // already streamed: just let go of it
+        else end();
+      }
     }
     carry = all.slice(i);
     if (onAudio) sendAudio();

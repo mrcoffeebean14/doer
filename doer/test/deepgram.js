@@ -17,24 +17,27 @@ const until = async (cond, what, ms = 3000) => {
     const mock = mockDeepgram();
     await mock.ready;
     const lines = [], errors = [];
-    const s = createStream({ apiKey: 'dg123', url: mock.url(), language: 'yue-HK', keepAliveMs: 200, onTranscript: (t) => lines.push(t), onError: (e) => errors.push(e) });
+    const partials = [];
+    const s = createStream({ apiKey: 'dg123', url: mock.url(), language: 'yue-HK', keepAliveMs: 200, onTranscript: (t) => lines.push(t), onPartial: (t) => partials.push(t), onError: (e) => errors.push(e) });
     s.push(new Float32Array([0.5, -0.5]));
     s.push(new Float32Array([1]));
     await until(() => mock.conns[0]?.frames.length === 2, 'buffered audio');
     const c = mock.conns[0];
     assert.strictEqual(c.auth, 'Token dg123');
     const q = Object.fromEntries(c.url.searchParams);
-    assert.deepStrictEqual(q, { model: 'nova-3', language: 'zh-HK', encoding: 'linear16', sample_rate: '16000', channels: '1', smart_format: 'true', punctuate: 'true' });
+    assert.deepStrictEqual(q, { model: 'nova-3', language: 'zh-HK', encoding: 'linear16', sample_rate: '16000', channels: '1', smart_format: 'true', punctuate: 'true', interim_results: 'true' });
     assert.deepStrictEqual([...new Int16Array(c.frames[0].buffer.slice(c.frames[0].byteOffset, c.frames[0].byteOffset + 4))], [16384, -16383], 'audio sent as linear16');
 
     // Finals are joined into a line at end punctuation; a mid-sentence speech_final (tiny pause) doesn't split it.
+    // Until then the words in progress (finished + interim) are shown, and cleared once the line is out.
     const say = (o) => c.ws.send(JSON.stringify(o));
-    say({ type: 'Results', is_final: false, channel: { alternatives: [{ transcript: 'Hel' }] } }); // interim: ignored
+    say({ type: 'Results', is_final: false, channel: { alternatives: [{ transcript: 'Hel' }] } }); // interim: shown, not a line
     say({ type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'Can you explain how a hashmap' }] } });
     say({ type: 'Results', is_final: true, channel: { alternatives: [{ transcript: '' }] } });
     say({ type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: 'works?' }] } });
     await until(() => lines.length === 1, 'first line');
     assert.deepStrictEqual(lines, ['Can you explain how a hashmap works?']);
+    assert.deepStrictEqual(partials.slice(0, 4), ['Hel', 'Can you explain how a hashmap', 'Can you explain how a hashmap', '']);
 
     // Silence: KeepAlive keeps the socket open without sending audio.
     await sleep(700);

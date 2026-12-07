@@ -40,12 +40,31 @@ app.whenReady().then(async () => {
     let users = (await js(`doer.invoke('get-messages')`)).filter((m) => m.role === 'user');
     assert.strictEqual(users[0].screenshot, undefined, 'no screenshot unless asked');
 
+    // While a long reply streams into the expanded chat, the window keeps one height (no jumping): the reply
+    // scrolls inside, like the original.
+    const chatWin = byPage('chat.html');
+    const long = Array.from({ length: 60 }, (_, i) => `line${i}
+`).join(' ');
+    let streaming = true;
+    const longReply = askAndWait(long).finally(() => { streaming = false; });
+    while (chatWin.getContentSize()[1] < 300) await sleep(20); // expanded
+    await sleep(100);
+    let resizes = 0;
+    const onResize = () => resizes++;
+    chatWin.on('resize', onResize);
+    const heights = new Set();
+    while (streaming) { heights.add(chatWin.getBounds().height); await sleep(50); }
+    chatWin.off('resize', onResize);
+    assert.strictEqual((await longReply).status, 'complete');
+    assert.strictEqual(heights.size, 1, `the chat window must keep one height while a reply streams, saw ${[...heights]}`);
+    assert.strictEqual(resizes, 0, `the chat window was resized ${resizes} times while a reply streamed`);
+
     // 📷 / Ctrl+Shift+Enter: screenshot attached.
     const b = await askAndWait('second question', true);
     assert(b.text.includes('files=1') && b.text.includes('second question') && b.text.includes('A screenshot of my screen is attached'), b.text);
     assert(!b.text.includes('BE BRIEF') && !b.text.includes('CV TEXT'), 'mode context is sent once, not every time');
     users = (await js(`doer.invoke('get-messages')`)).filter((m) => m.role === 'user');
-    assert.match(users[1].screenshot, /^data:image\/png;base64,/, 'screenshot thumbnail kept for the "Viewed screen" pill');
+    assert.match(users.at(-1).screenshot, /^data:image\/png;base64,/, 'screenshot thumbnail kept for the "Viewed screen" pill');
 
     await js(`doer.patch({ chatId: '' })`);
     const c = await askAndWait('third');

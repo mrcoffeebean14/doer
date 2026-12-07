@@ -14,7 +14,8 @@
   [hidden] { display: none !important; }
 
   #hideChat { position: absolute; top: 6px; right: 8px; z-index: 5; width: 24px; height: 24px; border-radius: 50%; background: rgba(255,255,255,.1); }
-  #messages { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 4px; scrollbar-width: thin; }
+  /* stable gutter: the scrollbar appearing doesn't narrow the text and re-wrap it */
+  #messages { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 12px 14px 4px; scrollbar-width: thin; }
   #thread { display: flow-root; }
   .user { display: flex; flex-direction: column; align-items: flex-end; margin: 10px 0 8px; }
   .bubble { max-width: 80%; padding: 6px 12px; border-radius: 14px; background: linear-gradient(#0544a9, #022c70); white-space: pre-wrap; }
@@ -48,6 +49,7 @@
   #live { padding: 6px 14px 0; font-size: 12px; color: var(--muted); line-height: 1.35; height: 38px; overflow: hidden;
           display: flex; flex-direction: column; justify-content: flex-end; }
   #live b { color: var(--fg); font-weight: 600; }
+  #live .partial { opacity: .6; font-style: italic; }
   #toolbar { display: flex; align-items: center; gap: 6px; padding: 0 6px 6px; font-size: 12px; }
   .chip { padding: 2px 9px; border-radius: 999px; background: rgba(154,154,166,.35); transition: transform 150ms; }
   .chip:hover { transform: scale(1.05); }
@@ -206,6 +208,25 @@
     renderControls();
   }
 
+  // Live transcript strip: the last two lines heard, with the words being spoken right now (not final yet)
+  // greyed out at the end, so you can see audio is working.
+  let partials = { me: '', them: '' };
+  function renderLive() {
+    const live = $('live');
+    live.hidden = !S.session || S.chatWindowIsExpanded;
+    if (!S.session) return;
+    const row = (role, text, partial) => {
+      const d = el('div', partial ? 'partial' : null);
+      d.append(el('b', null, role === 'me' ? 'Me: ' : 'Them: '), text);
+      return d;
+    };
+    const rows = [
+      ...S.session.transcript.slice(-2).map((l) => row(l.role, l.text)),
+      ...['me', 'them'].filter((r) => partials[r]).map((r) => row(r, partials[r], true)),
+    ].slice(-2);
+    live.replaceChildren(...(rows.length ? rows : [el('div', null, S.transcriberStatus || S.audioError || 'Listening… the transcript appears here.')]));
+  }
+
   function toast(t) { $('toast').textContent = t; $('toast').hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => ($('toast').hidden = true), 1500); }
 
   // ---------- controls that follow shared state
@@ -227,15 +248,7 @@
     $('screenBtn').hidden = S.screenshotMode === 'always';
     $('sendBtn').disabled = $('screenBtn').disabled = hasError();
 
-    // Live transcript strip: the last two lines heard, so you can see audio is working.
-    const live = $('live');
-    live.hidden = !S.session || S.chatWindowIsExpanded;
-    if (S.session) {
-      const lines = S.session.transcript.slice(-2);
-      live.replaceChildren(...(lines.length
-        ? lines.map((l) => { const d = el('div'); d.append(el('b', null, l.role === 'me' ? 'Me: ' : 'Them: '), l.text); return d; })
-        : [el('div', null, S.transcriberStatus || S.audioError || 'Listening… the transcript appears here.')]));
-    }
+    renderLive();
 
     const actions = [assistPrompt(), ...QUICK];
     $('actions').replaceChildren(...actions.flatMap((a, i) => {
@@ -256,7 +269,6 @@
       }
     }
     syncInput();
-    reportHeight();
     if (!$('moreMenu').hidden) renderMoreMenu();
     if (!$('modesMenu').hidden) renderModesMenu();
   }
@@ -351,7 +363,12 @@
   $('smart').onclick = () => doer.patch({ smartMode: !S.smartMode });
   $('hideChat').onclick = () => doer.patch({ showChat: false });
 
-  doer.on('state', (s) => { S = s; if (!S.session) vad = { me: false, them: false }; renderControls(); });
+  doer.on('state', (s) => {
+    S = s;
+    if (!S.session) { vad = { me: false, them: false }; partials = { me: '', them: '' }; }
+    renderControls();
+  });
+  doer.on('transcript-partial', ({ role, text }) => { partials[role] = text; if (S) renderLive(); });
   doer.on('chat-messages', (m) => { messages = m; renderMessages(); });
   doer.on('chat-update', (m) => {
     const i = messages.findIndex((x) => x.id === m.id);
@@ -370,13 +387,6 @@
   doer.on('chat-scroll', (dy) => $('messages').scrollBy({ top: dy, behavior: 'smooth' }));
   Promise.all([doer.getState(), doer.invoke('get-messages')]).then(([s, m]) => { S = s; messages = m; renderMessages(); });
 
-  // Expanded height follows the thread's natural height (main clamps it to 350–640).
-  const reportHeight = () => {
-    if (!S?.chatWindowIsExpanded) return;
-    const chrome = $('panel').offsetHeight - $('messages').clientHeight;
-    doer.send('chat-window-resize', chrome + $('thread').offsetHeight + 16);
-  };
-  new ResizeObserver(reportHeight).observe($('thread'));
 
   // ---------- listening: recording happens in the main process (native/); this only shows who is talking.
   doer.on('voice-activity', ({ role, on }) => { vad[role] = on; renderControls(); });

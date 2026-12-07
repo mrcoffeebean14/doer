@@ -42,7 +42,7 @@ function toLinear16(chunk) {
 
 function createStream({
   apiKey, model = 'nova-3', language = 'en-US', url = ENDPOINT.url, keepAliveMs = KEEPALIVE_MS,
-  onTranscript, onError = () => {}, onStatus = () => {},
+  onTranscript, onPartial = () => {}, onError = () => {}, onStatus = () => {},
 }) {
   let ws = null, open = false, keepAlive = null, lastSent = 0, drops = 0;
   let dead = false, closing = null, finishClose = null;
@@ -52,8 +52,10 @@ function createStream({
   const emit = () => {
     const t = text.trim();
     text = '';
-    if (t) { drops = 0; onTranscript(t); }
+    if (t) { drops = 0; onTranscript(t); onPartial(''); }
   };
+  // The words of the line in progress, as they're heard: finished words not yet in a line + interim ones.
+  const showPartial = (interim = '') => onPartial(`${text} ${interim}`.trim());
   const settleFlush = () => { flushWaiters.splice(0).forEach((r) => r()); flushing = null; };
   const fatal = (reason, extra) => Object.assign(new Error(`Deepgram: ${reason}`), { provider: 'deepgram', ...extra });
 
@@ -80,7 +82,7 @@ function createStream({
   function connect() {
     const q = new URLSearchParams({
       model, language: languageCode(language), encoding: 'linear16', sample_rate: String(RATE), channels: '1',
-      smart_format: 'true', punctuate: 'true',
+      smart_format: 'true', punctuate: 'true', interim_results: 'true',
     });
     ws = new WebSocket(`${url}?${q}`, { headers: { Authorization: `Token ${apiKey}` } });
     ws.on('unexpected-response', (_req, res) => {
@@ -108,7 +110,10 @@ function createStream({
         // VAD heard the speaker stop). Not at speech_final: with Deepgram's default 10 ms endpointing it fires at
         // any small pause and splits sentences ("Can you explain how a hashmap" / "works?").
         if (m.from_finalize || /[.?!]$/.test(t ?? '')) emit();
+        else showPartial();
         if (m.from_finalize) settleFlush();
+      } else if (m.type === 'Results') {
+        showPartial(m.channel?.alternatives?.[0]?.transcript ?? ''); // interim: may still change
       } else if (m.type === 'Metadata') {
         finishClose?.(); // sent after the last Results when the stream is closed
       }

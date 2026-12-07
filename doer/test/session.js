@@ -37,7 +37,12 @@ app.whenReady().then(async () => {
   }
   console.log(`transcript: ${s.session.transcript.map((l) => `${l.role}: ${l.text}`).join(' | ')}`);
 
+  // Words in progress reach the chat window before they're final (greyed out in the live strip).
+  await inChat(`window.seenPartials = []; doer.on('transcript-partial', (p) => seenPartials.push(p)); 0`);
+
   // 2. Ask while the next sentence is being spoken: catch-up must cut it and include it before sending.
+  //    The rest of that sentence then arrives as its own piece, and must join the cut-off line.
+  mocks.deepgram.lines = ['Can you', 'explain how a HashMap works?'];
   while (!(await inChat('vad.me'))) await sleep(50);
   await sleep(700); // well inside the sentence, long before its 1.4 s pause
   const askedAt = Date.now();
@@ -50,6 +55,15 @@ app.whenReady().then(async () => {
   const user = msgs.find((m) => m.role === 'user');
   console.log(`caught-up line was ${user.transcriptUpTo - askedAt} ms after asking; reply: ${msgs.at(-1).text.slice(0, 120)}…`);
   if (!(user.transcriptUpTo > askedAt)) return fail('the sentence being spoken when asking was not included');
+  while (mocks.deepgram.lines.length) await sleep(100);
+  await sleep(300);
+  const after = (await state()).session.transcript;
+  console.log(`after the split: ${after.map((l) => `${l.role}: ${l.text}`).join(' | ')}`);
+  if (after.at(-1).text !== 'Can you explain how a HashMap works?') return fail('a sentence cut by an Ask should join back into one line');
+  const partialsSeen = await inChat('seenPartials');
+  if (!partialsSeen.some((p) => p.role === 'me' && p.text) || !partialsSeen.some((p) => p.role === 'me' && !p.text)) {
+    return fail(`words in progress should be shown, then cleared: ${JSON.stringify(partialsSeen.slice(0, 5))}`);
+  }
 
   // 3. Layout + saving.
   const c = control.getBounds(), b = chat.getBounds();

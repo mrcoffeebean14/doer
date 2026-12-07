@@ -107,7 +107,10 @@ function patch(p) {
 
 // ---------------------------------------------------------------- windows
 let control, chat, dashboard, tray = null, loaded = false, quitting = false;
-let lastDashboardFocus = 0, chatExpandedHeight = 500;
+let lastDashboardFocus = 0;
+// Like the original: the expanded chat keeps one height and scrolls inside, rather than growing with the
+// reply (resizing a transparent window on every streamed chunk makes it jump).
+const CHAT_EXPANDED_HEIGHT = 500;
 
 const send = (w, ch, v) => { if (w && !w.isDestroyed()) w.webContents.send(ch, v); };
 const broadcast = (ch, v) => [control, chat, dashboard].forEach((w) => send(w, ch, v));
@@ -139,9 +142,15 @@ function setVisible(w, on) {
 }
 
 // The chat panel hangs 6px under the control pill, centred on it.
+// Only moves the window when the spot changes: at fractional display scaling (e.g. 150%) every setPosition
+// re-rounds the window's pixel size, so calling it on each state update made the chat wobble by a pixel.
+let chatPositionApplied = '';
 function positionChat() {
-  const c = control.getBounds(), b = chat.getBounds();
-  chat.setPosition(c.x + Math.round((c.width - b.width) / 2), c.y + c.height + 6);
+  const c = control.getBounds();
+  const x = c.x + Math.round((c.width - 540) / 2), y = c.y + c.height + 6;
+  if (`${x},${y}` === chatPositionApplied) return;
+  chatPositionApplied = `${x},${y}`;
+  chat.setPosition(x, y);
 }
 
 function moveControlTo(x, y) {
@@ -155,19 +164,24 @@ const moveControlBy = (dx, dy) => { const [x, y] = control.getPosition(); moveCo
 function resetControlPosition() {
   const { bounds, workArea } = screen.getDisplayMatching(control.getBounds());
   moveControlTo(bounds.x + Math.round((bounds.width - 163) / 2), workArea.y + 25);
-  chatExpandedHeight = 500;
 }
 
 function chatHeight() {
-  if (state.chatWindowIsExpanded) return chatExpandedHeight;
+  if (state.chatWindowIsExpanded) return CHAT_EXPANDED_HEIGHT;
   if (state.isChatMoreMenuOpen || state.isChatModesMenuOpen) return 500;
   return (state.isInvisible ? 152 : 140) + (state.session ? 44 : 0); // + live transcript strip
 }
+// Compared with the height last applied, not read back: on Windows a frameless transparent window reports
+// a content size 2 px bigger than it was given, so a read-back never matched and every state update
+// resized the window (toggling resizable each time), which made it jump.
+let chatSizeApplied = 0;
 function sizeChat() {
-  if (chat.getContentSize()[1] !== chatHeight()) {
+  const h = chatHeight();
+  if (h !== chatSizeApplied) {
+    chatSizeApplied = h;
     chat.setResizable(true); // Windows ignores setSize on non-resizable windows.
     chat.setMinimumSize(0, 0);
-    chat.setContentSize(540, chatHeight());
+    chat.setContentSize(540, h);
     chat.setResizable(false);
   }
   positionChat();
@@ -314,9 +328,13 @@ function startSession() {
     onSpeaking: (role, on) => send(chat, 'voice-activity', { role, on }),
     onLine: (role, text) => {
       if (state.session?.id !== session.id) return;
-      patch({ session: { ...state.session, transcript: [...state.session.transcript, { role, text, createdAt: Date.now() }] } });
+      patch({ session: { ...state.session, transcript: addLine(state.session.transcript, { role, text, createdAt: Date.now() }) } });
       bumpActivity();
     },
+    // The words being spoken right now, before they're final: shown greyed out. Sent on their own rather
+    // than through state, which would rebroadcast everything to every window several times a second.
+    onPartial: (role, text) => state.session?.id === session.id
+      && [chat, dashboard].forEach((w) => send(w, 'transcript-partial', { role, text })),
     // Without any key the session still runs (asking about the screen works), just with no transcript.
     onChange: (change) => state.session?.id === session.id
       && patch({ activeSttProvider: change.provider, transcriberStatus: describeProviderChange(change) }),
@@ -359,9 +377,19 @@ function describeProviderChange({ provider, error, skipped }) {
   return null;
 }
 
+// A line that continues the speaker's unfinished sentence (no end punctuation, under 4 s ago) joins it
+// rather than starting a new line, so a pause mid-sentence doesn't split it ("Can you" / "tell me?").
+function addLine(transcript, line) {
+  const last = transcript.at(-1);
+  if (last?.role === line.role && line.createdAt - last.createdAt < 4000 && !/[.?!]["')]*$/.test(last.text)) {
+    return [...transcript.slice(0, -1), { ...last, text: `${last.text} ${line.text}`, createdAt: line.createdAt }];
+  }
+  return [...transcript, line];
+}
+
 // Speech detection per role + the provider router. push(role, audio), flush(), close(), reset().
-function createTranscription({ roles, language, quality, onSpeaking, onLine, onChange }) {
-  const router = sttRouter.createRouter({ providers: cloudProviders({ language, quality }), roles, onLine, onChange });
+function createTranscription({ roles, language, quality, onSpeaking, onLine, onPartial, onChange }) {
+  const router = sttRouter.createRouter({ providers: cloudProviders({ language, quality }), roles, onLine, onPartial, onChange });
   const vads = Object.fromEntries(roles.map((role) => [role, vad.createSegmenter(MODELS_DIR, {
     onSpeaking: (on) => { onSpeaking(role, on); if (!on) router.flush(role); },
     onAudio: (audio) => router.push(role, audio),
@@ -559,10 +587,6 @@ ipcMain.on('chat-dismiss-error', () => {
   emitMessages();
 });
 ipcMain.on('copy-text', (_e, t) => clipboard.writeText(String(t)));
-ipcMain.on('chat-window-resize', (_e, h) => {
-  chatExpandedHeight = Math.min(Math.max(Math.ceil(h), 350), 640);
-  if (state.chatWindowIsExpanded) sizeChat();
-});
 ipcMain.on('control-window-drag', (_e, { x, y }) => moveControlTo(x, y));
 ipcMain.on('control-window-reset-position', () => { resetControlPosition(); sizeChat(); });
 ipcMain.on('control-window-toggle-chat', toggleChat);

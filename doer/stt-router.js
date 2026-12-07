@@ -6,11 +6,12 @@
 //
 // providers: [{ name, label, apiKey, create({ apiKey, onTranscript, onError }) → stream }], in order, where a
 // stream has push(Float32Array) / flush() / close() (see deepgram.js, speechmatics.js).
+// onPartial(role, text, provider): the unfinished words of the line being spoken ('' once it's a line).
 // onChange({ provider, from, error, skipped }): the active provider changed (provider null: none left).
 
 const MAX_REPLAY = 16000 * 15; // samples of the current utterance kept per role for replay
 
-function createRouter({ providers, roles, onLine, onChange = () => {} }) {
+function createRouter({ providers, roles, onLine, onPartial = () => {}, onChange = () => {} }) {
   let list = providers, index = -1, active = null, streams = {}, generation = 0;
   const pending = Object.fromEntries(roles.map((r) => [r, []])); // speech sent since the last utterance ended
 
@@ -23,6 +24,7 @@ function createRouter({ providers, roles, onLine, onChange = () => {} }) {
   function advance(error = null) {
     const from = active;
     closeAll();
+    for (const role of roles) onPartial(role, '', from); // a switched-away provider's words-in-progress go
     const gen = ++generation;
     const skipped = [];
     for (index++; index < list.length; index++) {
@@ -32,6 +34,7 @@ function createRouter({ providers, roles, onLine, onChange = () => {} }) {
       streams = Object.fromEntries(roles.map((role) => [role, p.create({
         apiKey: p.apiKey,
         onTranscript: (text) => onLine(role, text, p.name),
+        onPartial: (text) => { if (gen === generation) onPartial(role, text, p.name); },
         // Both roles can fail at once (same key, same quota): only the first error of this generation counts.
         onError: (e) => { if (gen === generation) advance(e); },
       })]));

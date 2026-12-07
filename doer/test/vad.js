@@ -51,6 +51,19 @@ app.whenReady().then(async () => {
     assert.ok(partial.segments[0] < full.segments[0], 'the partial sentence is shorter');
     assert.ok(partial.events.some(([k, v]) => k === 'speaking' && v === false), 'flush ends speaking');
 
+    // Over 28 s of nonstop speech while streaming: no forced sentence end in the middle (it would split a word
+    // and the recogniser would garble it); all of it is streamed.
+    const from = speech.findIndex((v) => Math.abs(v) > 0.01), to = speech.findLastIndex((v) => Math.abs(v) > 0.01);
+    const voiced = speech.subarray(from, to);
+    const reps = Math.ceil((16000 * 31) / voiced.length);
+    const nonstop = new Float32Array(voiced.length * reps);
+    for (let i = 0; i < reps; i++) nonstop.set(voiced, i * voiced.length);
+    const long = await run(pad(nonstop, 16000, 32000));
+    const ends = long.events.filter(([k, v]) => k === 'speaking' && v === false).length;
+    console.log(`nonstop: ${(nonstop.length / 16000).toFixed(1)} s, sentence ends ${ends}, streamed ${(long.streamed / 16000).toFixed(1)} s`);
+    assert.strictEqual(ends, 1, 'nonstop speech over 28 s must not be cut mid-way when streaming');
+    assert.ok(long.streamed >= nonstop.length, 'all of it is streamed');
+
     const silence = await run(new Float32Array(16000 * 3));
     assert.strictEqual(silence.segments.length, 0, 'silence -> no sentences');
     assert.strictEqual(silence.streamed, 0, 'silence -> nothing streamed');

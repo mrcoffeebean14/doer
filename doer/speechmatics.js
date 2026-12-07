@@ -37,8 +37,8 @@ const languageCode = (lang) => {
 };
 
 function createStream({
-  apiKey, region = 'global', url = REGIONS[region] ?? REGIONS.global, language = 'en-US', operatingPoint = 'standard',
-  onTranscript, onError = () => {}, onStatus = () => {},
+  apiKey, region = 'global', url = REGIONS[region] ?? REGIONS.global, language = 'en-US', operatingPoint = 'standard', maxDelay = 1.5,
+  onTranscript, onPartial = () => {}, onError = () => {}, onStatus = () => {},
 }) {
   let ws = null, started = false, lastError = null, ping = null, drops = 0;
   let dead = false, closing = null, finishClose = null;
@@ -46,7 +46,9 @@ function createStream({
   let text = '', sentSinceFlush = false, flushing = null, flushWaiters = [];
 
   // Speechmatics sends finished words a few at a time; they're joined into one line per sentence/utterance.
-  const emit = () => { const t = text.trim(); text = ''; if (t) { drops = 0; onTranscript(t); } };
+  const emit = () => { const t = text.trim(); text = ''; if (t) { drops = 0; onTranscript(t); onPartial(''); } };
+  // The words of the line in progress, as they're heard: finished words not yet in a line + partial ones.
+  const showPartial = (partial = '') => onPartial(appendPiece(text, partial).trim());
   const settleFlush = () => { flushWaiters.splice(0).forEach((r) => r()); flushing = null; };
 
   function teardown() {
@@ -83,7 +85,8 @@ function createStream({
           language: languageCode(language),
           // `model` is the current name for what used to be `operating_point` (same values).
           model: operatingPoint === 'enhanced' ? 'enhanced' : 'standard',
-          max_delay: 1.5,
+          max_delay: maxDelay,
+          enable_partials: true,
         },
       }));
       ping = setInterval(() => ws?.ping(), PING_MS);
@@ -103,6 +106,10 @@ function createStream({
           // Punctuation arrives as its own piece ("? "), attached to the previous word: no space before it.
           text = appendPiece(text, m.metadata?.transcript ?? '');
           if (m.results?.some((r) => r.is_eos)) emit(); // end of a sentence
+          else showPartial();
+          break;
+        case 'AddPartialTranscript': // may still change; replaced by the next one
+          showPartial(m.metadata?.transcript ?? '');
           break;
         case 'EndOfUtterance':
           emit();
