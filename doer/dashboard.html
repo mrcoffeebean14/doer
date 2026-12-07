@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'">
 <title>Doer</title>
 <style>
   :root { --bg: #fff; --panel: #f6f6f8; --fg: #111; --muted: #6b6b76; --line: #e4e4e8; --accent: #1e5cf8; --danger: #c9372c; color-scheme: light; }
@@ -161,8 +161,11 @@
       const list = await doer.invoke('list-sessions');
       return [h('h1', null, 'Sessions'), h('p', { class: 'sub' }, 'Your past meetings, their chat and transcripts.'), live,
         list.length ? list.map((s) => h('div', { class: 'card session', onClick: () => { detailId = s.id; render(); } },
-          h('div', null, h('b', null, fmtDate(s.createdAt)), h('span', { class: 'meta' }, `  ·  ${fmtDur(s.endedAt - s.createdAt)}  ·  ${s.modeName}`)),
-          h('div', { class: 'meta' }, s.preview)))
+          h('div', { style: 'display:flex;align-items:flex-start;gap:10px' },
+            h('div', { style: 'flex:1;min-width:0' },
+              h('div', null, h('b', null, fmtDate(s.createdAt)), h('span', { class: 'meta' }, `  ·  ${fmtDur(s.endedAt - s.createdAt)}  ·  ${s.modeName}`)),
+              h('div', { class: 'meta' }, s.preview)),
+            deleteButton(s.id))))
           : !S.session && h('p', { class: 'meta' }, 'No sessions yet. Start listening to record one.')];
     },
     modes: modesPage,
@@ -199,6 +202,26 @@
     audio: audioPage,
   };
 
+  // Deleting a session takes two clicks (the first one arms the button for 3 s), so a stray click can't
+  // lose a meeting, without a blocking confirm dialog.
+  function deleteButton(id, label = 'Delete') {
+    let armed = null;
+    const b = h('button', { class: 'btn danger', 'aria-label': 'Delete this session', onClick: async (e) => {
+      e.stopPropagation(); // the session card behind it opens the session
+      if (!armed) {
+        b.textContent = 'Click again to delete';
+        armed = setTimeout(() => { armed = null; b.textContent = label; }, 3000);
+        return;
+      }
+      clearTimeout(armed);
+      b.disabled = true;
+      await doer.invoke('delete-session', id);
+      detailId = null;
+      render();
+    } }, label);
+    return b;
+  }
+
   async function sessionDetail(id) {
     const s = await doer.invoke('get-session', id);
     if (!s) { detailId = null; return PAGES.sessions(); }
@@ -221,7 +244,7 @@
       h('h2', null, 'Chat'), h('div', { class: 'card qa' }, qa.length ? qa : h('span', { class: 'meta' }, 'No questions asked.')),
       h('h2', null, 'Transcript'), h('div', { class: 'card transcript' }, s.transcript.length
         ? s.transcript.map((l) => h('div', null, h('b', null, l.role === 'me' ? 'Me: ' : 'Them: '), l.text)) : h('span', { class: 'meta' }, 'No transcript.')),
-      h('button', { class: 'btn danger', style: 'margin-top:16px', onClick: async () => { await doer.invoke('delete-session', id); detailId = null; render(); } }, 'Delete session')];
+      h('div', { style: 'margin-top:16px' }, deleteButton(id, 'Delete session'))];
   }
 
   // ---------- modes

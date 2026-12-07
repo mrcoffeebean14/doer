@@ -86,6 +86,21 @@ app.whenReady().then(async () => {
   }
   console.log(`mic test: speechDetected=${sawSpeech} ${heard.split('\n')[0]}`);
   if (!sawSpeech || !/hash ?map/i.test(heard)) return fail('mic test should show speech and the words it heard');
+  // 5. Sessions list → Delete: the first click only arms it (doesn't delete or open the session), the second deletes.
+  dash.webContents.send('dashboard-navigate', 'sessions');
+  await sleep(800);
+  const del = `document.querySelector('.session button.danger')`;
+  await dash.webContents.executeJavaScript(`${del}.click(); 0`);
+  await sleep(300);
+  const armed = await dash.webContents.executeJavaScript(`[${del}?.textContent, !!document.querySelector('.session')]`);
+  if (armed[0] !== 'Click again to delete' || !armed[1]) return fail(`first click should only arm the button: ${armed}`);
+  if ((await dash.webContents.executeJavaScript(`doer.invoke('list-sessions')`)).length !== 1) return fail('the first click deleted the session');
+  await dash.webContents.executeJavaScript(`${del}.click(); 0`);
+  await sleep(500);
+  if ((await dash.webContents.executeJavaScript(`doer.invoke('list-sessions')`)).length !== 0) return fail('the second click should delete the session');
+  if (await dash.webContents.executeJavaScript(`!!document.querySelector('.session')`)) return fail('the deleted session is still listed');
+  console.log('delete: armed on the first click, deleted on the second');
+
   console.log('PASS');
   app.exit(0);
 });
