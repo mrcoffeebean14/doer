@@ -259,11 +259,21 @@ function updateShortcuts() {
 
 // ---------------------------------------------------------------- tray
 // The logo; while recording, with a red dot (assets/, rendered by tools/render-icons.js; @1.5x/@2x picked
-// automatically at higher display scaling).
-const TRAY_ICONS = {
-  idle: nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray.png')),
-  recording: nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray-rec.png')),
+// automatically at higher display scaling). The tray is the recording indicator, so if an icon file ever
+// fails to load, a drawn dot stands in (red while recording) rather than an empty icon that looks idle.
+function dotIcon([r, g, b]) {
+  const s = 16, buf = Buffer.alloc(s * s * 4);
+  for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
+    const a = Math.max(0, Math.min(1, 7 - Math.hypot(x - 7.5, y - 7.5)));
+    buf.set([b * a, g * a, r * a, 255 * a], (y * s + x) * 4); // BGRA, premultiplied
+  }
+  return nativeImage.createFromBitmap(buf, { width: s, height: s });
+}
+const trayIcon = (file, fallback) => {
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', file));
+  return icon.isEmpty() ? dotIcon(fallback) : icon;
 };
+const TRAY_ICONS = { idle: trayIcon('tray.png', [120, 120, 140]), recording: trayIcon('tray-rec.png', [220, 60, 50]) };
 
 function updateTray() {
   // Like the original: no tray icon at all while invisible.
