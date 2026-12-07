@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Doer: a lowercase "d" whose bowl is a speech bubble (it listens to the conversation), with a bright
+       "listening" dot at its heart. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1c2547"/>
+      <stop offset="1" stop-color="#0a0c18"/>
+    </linearGradient>
+    <linearGradient id="mark" gradientUnits="userSpaceOnUse" x1="50" y1="220" x2="176" y2="40">
+      <stop offset="0" stop-color="#3d7bff"/>
+      <stop offset="1" stop-color="#9b6bff"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#7cf0ff" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#7cf0ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#tile)"/>
+  <g transform="translate(14 0)">
+  <!-- bowl: a ring with a speech-bubble tail at the lower left -->
+  <circle cx="110" cy="150" r="52" fill="none" stroke="url(#mark)" stroke-width="28"/>
+  <path d="M74 182 L50 220 L100 199 Z" fill="url(#mark)"/>
+  <!-- stem, flush with the ring's right side -->
+  <rect x="148" y="40" width="28" height="164" rx="14" fill="url(#mark)"/>
+  <!-- listening dot -->
+  <circle cx="110" cy="150" r="30" fill="url(#glow)"/>
+  <circle cx="110" cy="150" r="13" fill="#7cf0ff"/>
+  </g>
+</svg>

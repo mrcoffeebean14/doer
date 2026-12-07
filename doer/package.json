@@ -1,6 +1,6 @@
 {
   "name": "doer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -21,10 +21,12 @@
   },
   "build": {
     "appId": "com.doer.app",
+    "icon": "assets/icon.png",
     "productName": "Doer",
     "files": [
       "*.js",
       "*.html",
+      "assets/**",
       "native/doer-native.node",
       "!test",
       "!**/*.map",

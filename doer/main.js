@@ -40,6 +40,7 @@ const SESSIONS_DIR = path.join(USER_DATA, 'sessions');
 const MODELS_DIR = path.join(USER_DATA, 'models'); // Silero VAD
 const PRELOAD = path.join(__dirname, 'preload.js');
 const PRODUCT = 'Doer';
+const APP_ICON = path.join(__dirname, 'assets', 'icon.png');
 
 // ---------------------------------------------------------------- state
 const DEFAULT_SHORTCUTS = {
@@ -127,7 +128,7 @@ function createWindows() {
   for (const w of [control, chat]) w.setAlwaysOnTop(true, 'screen-saver');
 
   dashboard = new BrowserWindow({
-    width: 1050, height: 700, minWidth: 800, minHeight: 600, show: false, title: PRODUCT, autoHideMenuBar: true,
+    width: 1050, height: 700, minWidth: 800, minHeight: 600, show: false, title: PRODUCT, autoHideMenuBar: true, icon: APP_ICON,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#09090B' : '#FFFFFF', webPreferences: { preload: PRELOAD },
   });
   dashboard.on('close', (e) => { if (!quitting) { e.preventDefault(); patch({ showDashboard: false }); } });
@@ -257,24 +258,22 @@ function updateShortcuts() {
 }
 
 // ---------------------------------------------------------------- tray
-function dotIcon([r, g, b]) {
-  const s = 16, buf = Buffer.alloc(s * s * 4);
-  for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
-    const a = Math.max(0, Math.min(1, 7 - Math.hypot(x - 7.5, y - 7.5)));
-    buf.set([b * a, g * a, r * a, 255 * a], (y * s + x) * 4); // BGRA, premultiplied
-  }
-  return nativeImage.createFromBitmap(buf, { width: s, height: s });
-}
+// The logo; while recording, with a red dot (assets/, rendered by tools/render-icons.js; @1.5x/@2x picked
+// automatically at higher display scaling).
+const TRAY_ICONS = {
+  idle: nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray.png')),
+  recording: nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray-rec.png')),
+};
 
 function updateTray() {
   // Like the original: no tray icon at all while invisible.
   if (!loaded || state.isInvisible) { tray?.destroy(); tray = null; return; }
   if (!tray) {
-    tray = new Tray(dotIcon([120, 120, 140]));
+    tray = new Tray(TRAY_ICONS.idle);
     tray.setToolTip(PRODUCT);
     tray.on('click', () => openDashboard());
   }
-  tray.setImage(dotIcon(state.session ? [220, 60, 50] : [120, 120, 140]));
+  tray.setImage(state.session ? TRAY_ICONS.recording : TRAY_ICONS.idle);
   const controlShown = !!state.session || state.isAmbientEnabled;
   tray.setContextMenu(Menu.buildFromTemplate([
     !state.session && { label: 'Start Listening', click: startSession },
@@ -643,7 +642,7 @@ function checkMeetings() {
     const names = { zoom: 'Zoom', teams: 'Teams', meet: 'Google Meet' };
     for (const a of now) {
       if (meetingsSeen.has(a)) continue;
-      toast = new Notification({ title: `${names[a]} is using your mic`, body: `Click to start ${PRODUCT} listening.` });
+      toast = new Notification({ title: `${names[a]} is using your mic`, body: `Click to start ${PRODUCT} listening.`, icon: APP_ICON });
       toast.on('click', startSession);
       toast.show();
     }
