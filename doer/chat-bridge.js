@@ -202,7 +202,17 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
     await w.nextChange(250);
   }
 
-  const read = `(() => { const r = ${newest}; return [r?.innerText ?? null, r?.innerHTML ?? '', !!document.querySelector(${$(p.busy)})]; })()`;
+  // The answer's text and markup, without a time label the site shows inside it (Claude: "just now" at the end).
+  const read = `(() => {
+    const r = ${newest};
+    if (!r) return [null, '', !!document.querySelector(${$(p.busy)})];
+    const label = /^(just now|now|\\d+ (seconds?|secs?|minutes?|mins?|hours?|hrs?) ago)$/i;
+    const c = r.cloneNode(true);
+    c.querySelectorAll('*').forEach((e) => { if (!e.children.length && label.test(e.textContent.trim())) e.remove(); });
+    const text = r.innerText.split('\\n');
+    while (text.length && (!text.at(-1).trim() || label.test(text.at(-1).trim()))) text.pop();
+    return [text.join('\\n'), c.innerHTML, !!document.querySelector(${$(p.busy)})];
+  })()`;
   const start = Date.now();
   let last = '', lastHtml = '', changed = Date.now(), sawBusy = false;
   for (;;) {

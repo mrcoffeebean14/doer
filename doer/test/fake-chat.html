@@ -45,7 +45,8 @@
     let i = 0;
     const t = setInterval(() => {
       msg.innerText += (i ? ' ' : '') + words[i++];
-      if (i === words.length) { clearInterval(t); stop.remove(); }
+      // Like Claude, a time label inside the answer once it's done: Doer must leave it out.
+      if (i === words.length) { clearInterval(t); stop.remove(); msg.insertAdjacentHTML('beforeend', '<div><span>just now</span></div>'); }
     }, 100);
   };
 </script>

@@ -21,6 +21,14 @@ Doer has three layers.
 
 **Screen UI** (plain HTML: [chat.html](doer/chat.html), [control.html](doer/control.html), [dashboard.html](doer/dashboard.html)): the live transcript, AI answers, past sessions and settings.
 
+### AI chat setup
+
+In AI chat settings, pick the main service (ChatGPT or Claude), and for each service you use, log in (inside Doer) and paste the link of the chat Doer should post into. Anything written at the top of that chat applies to every answer.
+
+- **Switching:** if the main service fails before answering (logged out, captcha, limit reached, page changed, no response within 15 s), the question goes to the other service, if it has a chat link, with a note in the chat window. Later questions go there too until the session ends. The chat switched to gets your mode and the whole transcript so far.
+- **New chat for each session** (optional): each session starts new chats instead of using the links, with your mode sent first.
+- **Answer speed:** the Sessions page shows the median and slowest time to first words and to a finished answer; each answer in a session shows its own.
+
 ### Transcription setup
 
 In Audio Settings, choose the primary provider (Deepgram or Speechmatics) and add API keys. Keys are stored encrypted, or can be set as `DEEPGRAM_API_KEY` / `SPEECHMATICS_API_KEY`.
@@ -43,6 +51,21 @@ npm install
 npm start        # builds the native module, then starts the app
 ```
 
+## Measure
+
+From `doer/`:
+
+```
+node tools/bridge-check.js --provider all        # live ChatGPT + Claude: page elements, then one real answer, timed
+node tools/bridge-check.js --no-send --typing    # page elements, and typing vs pasting a long message; sends nothing
+node tools/bridge-check.js --fake                # the same against test/fake-chat.html, no account needed
+
+node --env-file=../.env tools/stt-eval.js record clips/normal.wav --raw   # read the paragraph aloud
+node --env-file=../.env tools/stt-eval.js eval clips/normal.wav --aec     # word error rate and speed per variant
+```
+
+`bridge-check` uses Doer's chat login, so close Doer first, and it sends one short message into the saved chat. `record --raw` saves the mic without echo cancellation plus the speaker audio, so `eval` can replay the same clip with `--post-filter`, `--gain-control`, `--lang`, `--quality` or `--keyterms` (see the top of [tools/stt-eval.js](doer/tools/stt-eval.js)). Next steps and their order: [PLAN.md](PLAN.md).
+
 ## Build an installer and release
 
 ```
@@ -50,7 +73,7 @@ npm run dist     # dist/Doer Setup <version>.exe, unsigned
 npm run release  # builds and publishes a GitHub Release; needs GH_TOKEN with repo access
 ```
 
-Before a release, run `node tools/bridge-check.js --provider all` (close Doer first): it checks the live ChatGPT and Claude pages and times one real answer.
+With the GitHub CLI logged in, `GH_TOKEN=$(gh auth token) npm run release` provides the token. Before a release, run `bridge-check` (above) against the live sites.
 
 To ship an update, bump `version` in `doer/package.json` and run `npm run release`. Installed copies check every 6 hours and install the update on the next quit. The installer is unsigned, so Windows SmartScreen warns on first install.
 
@@ -81,5 +104,5 @@ The first time, create the release: `gh release create selectors --prerelease --
 
 ```
 cd doer
-npm test   # Rust tests (echo cancellation, meeting detection) + the app's Electron tests
+npm test   # Rust tests (echo cancellation, meeting detection) + the app's Node and Electron tests
 ```
