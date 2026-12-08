@@ -8,6 +8,9 @@ const POSITIVE = 0.3, NEGATIVE = 0.25;
 const PRE_PAD = Math.round(800 / FRAME_MS);
 const REDEMPTION = Math.round(1400 / FRAME_MS);
 const MIN_SPEECH = Math.round(400 / FRAME_MS);
+// Speech starts only after this many speech frames (~128 ms): a click or cough scoring one frame used to
+// stream the 800 ms lead-in + 1.4 s tail (~2.2 s of noise) to the cloud and close an "utterance".
+const CONFIRM_FRAMES = 4;
 // Without onAudio, a sentence is cut after 28 s of nonstop speech, to keep onSegment's audio bounded. When
 // streaming (onAudio) it isn't: a forced cut there splits a word in half and the recogniser garbles it.
 const MAX_FRAMES = Math.round(28000 / FRAME_MS);
@@ -71,10 +74,13 @@ function createSegmenter(cacheDir, { onSegment = () => {}, onSpeaking = () => {}
       if (p >= POSITIVE) {
         speech++;
         redemption = 0;
-        if (!speaking) { speaking = true; onSpeaking(true); }
-      } else if (speaking && p < NEGATIVE && ++redemption >= REDEMPTION) end();
+        if (!speaking && speech >= CONFIRM_FRAMES) { speaking = true; onSpeaking(true); }
+      } else if (!speaking) {
+        if (p < NEGATIVE) speech = 0; // a blip that ended before it was confirmed
+      } else if (p < NEGATIVE && ++redemption >= REDEMPTION) end();
       if (onAudio && speaking) while (streamed < frames.length) outgoing.push(frames[streamed++]);
-      if (!speaking && frames.length > PRE_PAD) frames.shift();
+      // Lead-in + the candidate speech frames. `while`: after a blip resets `speech`, trim all the way back.
+      while (!speaking && frames.length > PRE_PAD + speech) frames.shift();
       if (speaking && frames.length >= MAX_FRAMES) {
         if (onAudio) { frames.splice(0, streamed); streamed = 0; } // already streamed: just let go of it
         else end();
@@ -91,4 +97,4 @@ function createSegmenter(cacheDir, { onSegment = () => {}, onSpeaking = () => {}
   };
 }
 
-module.exports = { loadVad, createSegmenter };
+module.exports = { loadVad, createSegmenter, FRAME, PRE_PAD, CONFIRM_FRAMES };

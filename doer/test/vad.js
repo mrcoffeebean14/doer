@@ -4,7 +4,7 @@ const { app } = require('electron');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { createSegmenter } = require('../vad');
+const { createSegmenter, FRAME } = require('../vad');
 
 app.whenReady().then(async () => {
   try {
@@ -63,6 +63,21 @@ app.whenReady().then(async () => {
     console.log(`nonstop: ${(nonstop.length / 16000).toFixed(1)} s, sentence ends ${ends}, streamed ${(long.streamed / 16000).toFixed(1)} s`);
     assert.strictEqual(ends, 1, 'nonstop speech over 28 s must not be cut mid-way when streaming');
     assert.ok(long.streamed >= nonstop.length, 'all of it is streamed');
+
+    // Short blips (a 64 ms slice of real speech, like a click or a cough) must not open a stream, and
+    // several of them before a sentence must not pile up in its lead-in.
+    const blip = voiced.subarray(Math.floor(voiced.length / 2), Math.floor(voiced.length / 2) + 1024);
+    const blips = new Float32Array(16000 * 6);
+    for (let i = 0; i < 5; i++) blips.set(blip, 16000 * (0.5 + i));
+    const noise = await run(blips);
+    assert.strictEqual(noise.streamed, 0, `blips alone must stream nothing, streamed ${noise.streamed} samples`);
+    assert.strictEqual(noise.segments.length, 0, 'blips alone are no sentence');
+    const both = new Float32Array(blips.length + padded.length);
+    both.set(blips);
+    both.set(padded, blips.length);
+    const after = await run(both);
+    console.log(`blips: alone streamed ${noise.streamed}; before the sentence streamed ${after.streamed} vs ${full.streamed} without`);
+    assert.ok(Math.abs(after.streamed - full.streamed) <= 2 * FRAME, 'blips must not add to the next sentence\'s lead-in');
 
     const silence = await run(new Float32Array(16000 * 3));
     assert.strictEqual(silence.segments.length, 0, 'silence -> no sentences');
