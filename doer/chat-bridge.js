@@ -54,7 +54,7 @@ function getWorker() {
   return worker;
 }
 
-async function sendNow({ provider: p, chatId, text, image, onUpdate = () => {} }) {
+async function sendNow({ provider: p, chatId, text, image, onUpdate = () => {}, onSent = () => {} }) {
   const wc = getWorker().webContents;
   const js = (code) => wc.executeJavaScript(code, true);
   const $ = JSON.stringify;
@@ -89,6 +89,7 @@ async function sendNow({ provider: p, chatId, text, image, onUpdate = () => {} }
   await waitFor(() => js(`(b => !!b && !b.disabled)(document.querySelector(${$(p.send)}))`), 60000,
     'Send button stayed disabled (did the screenshot upload fail?)');
   await js(`document.querySelector(${$(p.send)}).click()`);
+  onSent();
 
   await waitFor(() => js(`!!${newest}`), 60000, 'No reply appeared.');
 
@@ -130,4 +131,4 @@ function login(p) {
   w.on('closed', () => { worker?.destroy(); worker = null; });
 }
 
-module.exports = { PROVIDERS, send, cancel, login };
+module.exports = { PROVIDERS, chatSession, send, cancel, login };

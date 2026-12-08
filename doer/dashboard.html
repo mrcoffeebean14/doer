@@ -101,6 +101,25 @@
   const settingRow = (title, desc, control) => h('div', { class: 'row' }, h('div', { class: 'text' }, title, desc && h('small', null, desc)), control);
   const fmtDate = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const fmtDur = (ms) => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };
+  const fmtMs = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+  function speedStats(values) {
+    if (!values.length) return null;
+    const s = [...values].sort((a, b) => a - b);
+    const mid = s.length >> 1;
+    const median = s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+    return { median, slowest: s[s.length - 1] };
+  }
+  function answerSpeedCard(list) {
+    const timings = list.flatMap((s) => s.timings ?? []);
+    const firstWord = speedStats(timings.filter((t) => typeof t.firstWordAt === 'number' && t.firstWordAt >= t.askedAt).map((t) => t.firstWordAt - t.askedAt));
+    const total = speedStats(timings.filter((t) => typeof t.finishedAt === 'number' && t.finishedAt >= t.askedAt).map((t) => t.finishedAt - t.askedAt));
+    if (!total) return null;
+    return h('div', { class: 'card' },
+      h('div', null, h('b', null, `Answer Speed (${timings.length} recorded ${timings.length === 1 ? 'answer' : 'answers'})`)),
+      h('div', { class: 'meta', style: 'margin-top:4px' },
+        firstWord ? `First word: median ${fmtMs(firstWord.median)} · slowest ${fmtMs(firstWord.slowest)}  ·  ` : '',
+        `Total: median ${fmtMs(total.median)} · slowest ${fmtMs(total.slowest)}`));
+  }
   const patch = (p) => doer.patch(p);
 
   // ---------- data from the original app
@@ -160,6 +179,7 @@
           partialRows()));
       const list = await doer.invoke('list-sessions');
       return [h('h1', null, 'Sessions'), h('p', { class: 'sub' }, 'Your past meetings, their chat and transcripts.'), live,
+        answerSpeedCard(list),
         list.length ? list.map((s) => h('div', { class: 'card session', onClick: () => { detailId = s.id; render(); } },
           h('div', { style: 'display:flex;align-items:flex-start;gap:10px' },
             h('div', { style: 'flex:1;min-width:0' },
@@ -234,7 +254,13 @@
     } }, 'Generate notes');
     const qa = s.messages.filter((m) => m.role === 'user').map((u) => {
       const a = s.messages[s.messages.indexOf(u) + 1];
-      return h('div', null, h('div', { class: 'q' }, u.display), h('div', { class: 'a' }, a?.text || a?.error || ''));
+      const t = a?.timing;
+      const meta = t?.finishedAt && t?.askedAt && [
+        t.provider,
+        typeof t.firstWordAt === 'number' && `first word ${fmtMs(t.firstWordAt - t.askedAt)}`,
+        `total ${fmtMs(t.finishedAt - t.askedAt)}`,
+      ].filter(Boolean).join(' · ');
+      return h('div', null, h('div', { class: 'q' }, u.display), meta && h('div', { class: 'meta' }, meta), h('div', { class: 'a' }, a?.text || a?.error || ''));
     });
     return [h('button', { class: 'btn', onClick: () => { detailId = null; render(); } }, '← Back'),
       h('h1', { style: 'margin-top:14px' }, fmtDate(s.createdAt)),

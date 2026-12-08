@@ -518,8 +518,12 @@ async function ask({ text, display, withScreen = false }) {
   bumpActivity();
   withScreen ||= state.screenshotMode === 'always';
   const since = messages.findLast((m) => m.role === 'user')?.transcriptUpTo ?? 0;
+  const timing = {
+    askedAt: Date.now(), builtAt: null, sentAt: null, firstWordAt: null, finishedAt: null,
+    provider: state.provider, withScreen, promptChars: 0, failedOver: false,
+  };
   const user = { id: crypto.randomUUID(), role: 'user', text, display: display || text, withScreen };
-  const reply = { id: crypto.randomUUID(), role: 'assistant', text: '', html: '', status: 'running' };
+  const reply = { id: crypto.randomUUID(), role: 'assistant', text: '', html: '', status: 'running', timing };
   messages.push(user, reply);
   running = reply;
   patch({ isChatRunning: true });
@@ -530,14 +534,25 @@ async function ask({ text, display, withScreen = false }) {
     if (image) { user.screenshot = image.resize({ width: 480 }).toDataURL(); emitMessages(); }
     await catchUpAudio();
     const { body, upTo, modeKey } = buildMessage(text, since, withScreen);
+    timing.builtAt = Date.now();
+    timing.promptChars = body.length;
     user.transcriptUpTo = upTo;
     const r = await bridge.send({
       provider: bridge.PROVIDERS[state.provider], chatId: state.chatId, text: body, image,
-      onUpdate: (u) => { Object.assign(reply, u); send(chat, 'chat-update', reply); },
+      onSent: () => { timing.sentAt = Date.now(); },
+      onUpdate: (u) => {
+        if (timing.firstWordAt === null && u.text) timing.firstWordAt = Date.now();
+        Object.assign(reply, u);
+        send(chat, 'chat-update', reply);
+      },
     });
+    const now = Date.now();
+    if (timing.firstWordAt === null && r.text) timing.firstWordAt = now;
+    timing.finishedAt = now;
     lastModeKey = modeKey; // only now: a failed send must send the mode's instructions again next time
     Object.assign(reply, r, { status: 'complete' });
   } catch (e) {
+    timing.finishedAt ??= Date.now();
     Object.assign(reply, { status: e.cancelled ? 'complete' : 'error', error: e.message });
   }
   running = null;
@@ -647,6 +662,10 @@ ipcMain.handle('list-sessions', () => {
     .map(({ id, createdAt, endedAt, modeName, transcript, messages: m }) => ({
       id, createdAt, endedAt, modeName,
       preview: (m?.find((x) => x.role === 'user')?.display ?? transcript[0]?.text ?? 'No activity').slice(0, 120),
+      timings: (m ?? [])
+        // Finished answers only: a cancelled one (replaced by a newer question) is 'complete' with an error.
+        .filter((x) => x.role === 'assistant' && x.status === 'complete' && !x.error && x.timing?.askedAt && x.timing?.finishedAt)
+        .map((x) => x.timing),
     }))
     .sort((a, b) => b.createdAt - a.createdAt);
 });

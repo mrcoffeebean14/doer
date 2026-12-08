@@ -35,6 +35,15 @@ app.whenReady().then(async () => {
     // Default: text only (question + transcript), no screenshot.
     const a = await askAndWait('first question');
     assert.strictEqual(a.status, 'complete', a.error);
+    assert(a.timing && a.timing.askedAt > 0, 'timing.askedAt recorded');
+    assert(a.timing.builtAt >= a.timing.askedAt, 'timing.builtAt >= askedAt');
+    assert(a.timing.sentAt >= a.timing.builtAt, 'timing.sentAt >= builtAt');
+    assert(a.timing.firstWordAt >= a.timing.sentAt, 'timing.firstWordAt >= sentAt');
+    assert(a.timing.finishedAt >= a.timing.firstWordAt, 'timing.finishedAt >= firstWordAt');
+    assert.strictEqual(a.timing.provider, 'chatgpt');
+    assert.strictEqual(a.timing.withScreen, false);
+    assert(a.timing.promptChars > 0, 'timing.promptChars > 0');
+    assert.strictEqual(a.timing.failedOver, false);
     for (const part of ['files=0', 'BE BRIEF', 'CV TEXT', 'first question']) assert(a.text.includes(part), `missing ${part}: ${a.text}`);
     assert(!a.text.includes('screenshot'), 'no screenshot note when none is attached');
     let users = (await js(`doer.invoke('get-messages')`)).filter((m) => m.role === 'user');
@@ -74,6 +83,8 @@ app.whenReady().then(async () => {
     const failed = await askAndWait('fails');
     bridge.send = realSend;
     assert.strictEqual(failed.status, 'error');
+    assert(failed.timing && failed.timing.finishedAt >= failed.timing.askedAt, 'failed ask still records finishedAt');
+    assert.strictEqual(failed.timing.firstWordAt, null, 'failed ask has null firstWordAt');
     await js(`doer.send('chat-retry')`);
     for (let r; !(r = (await js(`doer.invoke('get-messages')`)).at(-1)) || r.id === failed.id || r.role !== 'assistant' || r.status === 'running';) await sleep(200);
     const retried = (await js(`doer.invoke('get-messages')`)).at(-1);
