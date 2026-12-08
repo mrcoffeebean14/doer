@@ -98,7 +98,31 @@ app.whenReady().then(async () => {
     const cleared = await askAndWait('after clear');
     assert(cleared.text.includes('BE BRIEF'), `Clear starts over, so the mode is sent again: ${cleared.text}`);
 
-    await js(`doer.patch({ chatId: '' })`);
+    // The main service fails with a recognised problem before answering: the question goes to the other service,
+    // whose chat gets the mode (it never had it), and later questions go there first.
+    bridge.PROVIDERS.claude = { ...bridge.PROVIDERS.chatgpt, name: 'Claude', url: (id) => `${fakeUrl}#${id}` };
+    const limited = () => Promise.reject(Object.assign(new Error('ChatGPT says you’ve reached a usage or rate limit.'), { code: 'limit' }));
+    bridge.send = (o) => (o.provider.name === 'ChatGPT' ? limited() : realSend(o));
+    await js(`doer.patch({ chatIds: { chatgpt: 'abc', claude: 'cl1' } })`);
+    const switched = await askAndWait('switch me');
+    assert.strictEqual(switched.status, 'complete', switched.error);
+    assert.deepStrictEqual([switched.timing.provider, switched.timing.failedOver, switched.timing.problem], ['claude', true, 'limit']);
+    assert.match(switched.note, /usage or rate limit\. Asked Claude instead\./);
+    assert(switched.text.includes('BE BRIEF'), `the chat switched to gets the mode: ${switched.text}`);
+    const stays = await askAndWait('next one');
+    assert.deepStrictEqual([stays.timing.provider, stays.timing.failedOver], ['claude', false], 'stays with Claude');
+    assert(!stays.text.includes('BE BRIEF'), 'Claude already has the mode');
+
+    // Once answer text has arrived, a failure is shown, not retried elsewhere (two half-answers would mix).
+    bridge.send = (o) => (o.provider.name === 'ChatGPT'
+      ? (o.onUpdate({ text: 'half an answer' }), Promise.reject(Object.assign(new Error('connection lost'), { code: 'network' })))
+      : realSend(o));
+    await js(`doer.patch({ chatIds: { chatgpt: 'abc2', claude: 'cl1' } })`); // a changed setup starts with the main service again
+    const half = await askAndWait('cut off');
+    assert.deepStrictEqual([half.status, half.timing.provider, half.note], ['error', 'chatgpt', undefined]);
+    bridge.send = realSend;
+
+    await js(`doer.patch({ chatIds: { chatgpt: '', claude: '' } })`);
     const c = await askAndWait('third');
     assert.strictEqual(c.status, 'error');
     assert.match(c.error, /No chat connected/);

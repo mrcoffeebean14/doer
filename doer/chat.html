@@ -28,6 +28,7 @@
   .reply table { border-collapse: collapse; } .reply td, .reply th { border: 1px solid var(--line); padding: 2px 6px; }
   .reply p { margin: 6px 0; } .reply ul, .reply ol { padding-left: 20px; margin: 6px 0; }
   .plain { white-space: pre-wrap; }
+  .note { font-size: 11px; opacity: .65; margin-bottom: 4px; }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--fg); animation: blink 1s linear infinite; margin: 6px 0; }
   @keyframes blink { 0%, 42% { opacity: 1 } 50%, 92% { opacity: 0 } 100% { opacity: 1 } }
   .copy { font-size: 11px; color: var(--muted); padding: 2px 0; } .copy:hover { color: var(--fg); }
@@ -196,6 +197,7 @@
         wrap.append(err);
         return wrap;
       }
+      if (m.note) wrap.append(el('div', 'note', m.note)); // e.g. switched to the other chat service
       wrap.append(renderReply(m));
       if (m.status === 'complete' && m.text) {
         const c = el('button', 'copy', '⧉ Copy response'); c.type = 'button';

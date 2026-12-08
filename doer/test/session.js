@@ -10,7 +10,9 @@ const bridge = require('../chat-bridge');
 const fakeNative = require('./fake-native'); // the "mic" plays speech.wav
 const mocks = require('./mocks').installMocks();
 app.setPath('userData', path.join(app.getPath('temp'), `doer-test-${process.pid}`)); // don't touch real settings
-bridge.PROVIDERS.chatgpt = { ...bridge.PROVIDERS.chatgpt, url: (id) => `${pathToFileURL(path.join(__dirname, 'fake-chat.html'))}#${id}` };
+const page = pathToFileURL(path.join(__dirname, 'fake-chat.html')).href;
+bridge.PROVIDERS.chatgpt = { ...bridge.PROVIDERS.chatgpt, home: page, url: (id) => `${page}#${id}` };
+bridge.PROVIDERS.claude = { ...bridge.PROVIDERS.chatgpt, name: 'Claude' };
 require('../main');
 
 const fail = (msg) => { console.error('FAIL', msg); app.exit(1); };
@@ -72,6 +74,16 @@ app.whenReady().then(async () => {
   await dash.webContents.executeJavaScript(`doer.patch({ outputDeviceId: 'communications' })`);
   if (fakeNative.startOptions.outputId !== 'communications' || (await state()).outputDeviceId !== 'communications') return fail('choosing an output device should restart capture on it');
 
+  // A chat switched to mid-session gets the whole transcript so far, not just the lines since the last question.
+  const realSend = bridge.send;
+  bridge.send = (o) => (o.provider.name === 'ChatGPT' ? Promise.reject(Object.assign(new Error('Logged out.'), { code: 'auth' })) : realSend(o));
+  await dash.webContents.executeJavaScript(`doer.patch({ chatIds: { chatgpt: 'abc', claude: 'cl1' } })`);
+  await inChat(`doer.send('ask', { display: 'Q2', text: 'and now?' })`);
+  while ((msgs = await inChat(`doer.invoke('get-messages')`)).at(-1)?.status === 'running' || msgs.length < 4) await sleep(200);
+  bridge.send = realSend;
+  const switched = msgs.at(-1);
+  if (switched.timing?.provider !== 'claude' || !/hash ?map/i.test(switched.text)) return fail(`the switched-to chat should get the earlier transcript: ${switched.text}`);
+
   // 3. Layout + saving.
   const c = control.getBounds(), b = chat.getBounds();
   if (!control.isVisible() || !chat.isVisible()) return fail('overlay windows should show during a session');
@@ -107,6 +119,25 @@ app.whenReady().then(async () => {
   if ((await dash.webContents.executeJavaScript(`doer.invoke('list-sessions')`)).length !== 0) return fail('the second click should delete the session');
   if (await dash.webContents.executeJavaScript(`!!document.querySelector('.session')`)) return fail('the deleted session is still listed');
   console.log('delete: armed on the first click, deleted on the second');
+
+  // 6. New chat for each session: the session's first question starts a chat, later ones go to that chat.
+  await dash.webContents.executeJavaScript(`doer.patch({ newChatPerSession: true })`);
+  await dash.webContents.executeJavaScript(`doer.send('start-session')`);
+  while (!(await state()).session) await sleep(100);
+  const sent = [];
+  bridge.send = (o) => { sent.push(o.chatId); return realSend(o); };
+  for (const q of ['first', 'second']) {
+    await inChat(`doer.send('ask', { display: '${q}', text: '${q}' })`);
+    // Finished, not just showing the words: a new question would cancel this one.
+    while (!((msgs = await inChat(`doer.invoke('get-messages')`)).at(-1)?.status === 'complete' && msgs.at(-1).text.endsWith(q))) {
+      if (msgs.at(-1)?.status === 'error') return fail(msgs.at(-1).error);
+      await sleep(200);
+    }
+  }
+  bridge.send = realSend;
+  if (sent[0] !== '' || !sent[1]) return fail(`first question should start a new chat, the second go to it: ${JSON.stringify(sent)}`);
+  await dash.webContents.executeJavaScript(`doer.send('end-session')`);
+  console.log('new chat per session:', JSON.stringify(sent));
 
   console.log('PASS');
   app.exit(0);

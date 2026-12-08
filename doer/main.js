@@ -57,7 +57,10 @@ const DEFAULT_SHORTCUTS = {
   scrollDown: 'CommandOrControl+Shift+Down',
 };
 const PERSISTED = {
-  provider: 'chatgpt', chatId: '',
+  // provider: the main chat service. chatIds: the chat each service posts into; if the main one fails before
+  // answering, the question goes to the other (if it has a chat). chatId = chatIds[provider], kept for old data.
+  provider: 'chatgpt', chatIds: { chatgpt: '', claude: '' }, chatId: '',
+  newChatPerSession: false, // each session starts new chats instead of using chatIds
   isInvisible: false, noFocusWhenInvisible: false, isAmbientEnabled: false, hideChatHidesControlWindow: false,
   // 'on-demand': a screenshot goes out only with the 📷 button / askWithScreen shortcut. 'always': with every question.
   screenshotMode: 'on-demand', smartMode: false, shortcuts: DEFAULT_SHORTCUTS, theme: 'system', openAtLogin: false,
@@ -88,6 +91,8 @@ const RUNTIME = {
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fallback; } };
 let state = { ...PERSISTED, ...readJson(STATE_FILE, {}), ...RUNTIME };
 state.shortcuts = { ...DEFAULT_SHORTCUTS, ...state.shortcuts };
+state.chatIds = { ...PERSISTED.chatIds, ...state.chatIds };
+if (state.chatId && !state.chatIds[state.provider]) state.chatIds[state.provider] = state.chatId; // from before chatIds
 
 // API keys are kept encrypted on disk (Windows DPAPI through safeStorage) and plain in memory.
 // safeStorage only works once the app is ready: the key is opened in app.whenReady, before anything uses it.
@@ -101,6 +106,7 @@ const apiKey = (provider) => state[`${provider}ApiKey`] || process.env[`${provid
 
 function patch(p) {
   state = { ...state, ...p };
+  state.chatId = state.chatIds[state.provider] ?? '';
   if (!state.showChat) Object.assign(state, { isChatMoreMenuOpen: false, isChatModesMenuOpen: false });
   if (!state.session) state.showSessionInactivityModal = false;
   const saved = Object.fromEntries(Object.keys(PERSISTED).map((k) => [k, state[k]]));
@@ -326,7 +332,7 @@ function bumpActivity() {
 function startSession() {
   if (state.session || !loaded) return;
   messages = [];
-  lastModeKey = null;
+  resetChatRouting();
   emitMessages();
   patch({
     session: {
@@ -473,13 +479,34 @@ async function endSession() {
 }
 
 // ---------------------------------------------------------------- chat
-let messages = []; // { id, role, display, text, html, status, screenshot, error, transcriptUpTo }
-let running = null, pending = null, lastModeKey = null;
+let messages = []; // { id, role, display, text, html, status, screenshot, error, note, transcriptUpTo, timing }
+let running = null, pending = null;
+
+// Where questions go. Each chat remembers what it has already been given (keyed provider:chatId): the mode last
+// delivered there, and the last transcript line sent there. So a chat switched to mid-session gets the mode and
+// the whole transcript, and a chat that has them gets only what's new. Both count only after a send succeeds.
+let sentModes = {}, sentUpTo = {};
+let onBackup = false; // the main service failed this session: the other one goes first until the session ends
+let sessionChats = {}; // newChatPerSession: the chat each service started this session
+function resetChatRouting() { sentModes = {}; sentUpTo = {}; onBackup = false; sessionChats = {}; }
+
+// The chats to try, in order. A service needs a chat, unless each session starts a new one ('' = new chat).
+function chatTargets() {
+  const order = state.provider === 'claude' ? ['claude', 'chatgpt'] : ['chatgpt', 'claude'];
+  if (onBackup) order.reverse();
+  const fresh = state.newChatPerSession && !!state.session;
+  return order.map((name) => ({ name, chatId: fresh ? sessionChats[name] ?? '' : state.chatIds[name] }))
+    .filter((t) => fresh || t.chatId);
+}
+const chatKey = (name, chatId) => `${name}:${chatId || 'new'}`;
 const languageName = (code) => new Intl.DisplayNames(['en'], { type: 'language' }).of(code.split('-')[0]);
 const emitMessages = () => send(chat, 'chat-messages', messages);
 
 // Opens the chat in its hidden window ahead of the first question, so that question doesn't wait for the page.
-const warmChat = () => state.chatId && bridge.warmup({ provider: bridge.PROVIDERS[state.provider], chatId: state.chatId });
+function warmChat() {
+  const [t] = chatTargets();
+  if (t) bridge.warmup({ provider: bridge.PROVIDERS[t.name], chatId: t.chatId });
+}
 
 async function screenshot() {
   patch({ isCapturingScreenshot: true }); // keeps the overlay out of its own screenshot
@@ -497,12 +524,17 @@ async function screenshot() {
   }
 }
 
-// Mode/context once, then (only if attached) a screenshot note, the new transcript lines, and the question.
-function buildMessage(text, since, withScreen) {
-  const lines = (state.session?.transcript ?? []).filter((l) => l.createdAt > since);
+// What this chat hasn't seen yet: the mode (once per chat), then (only if attached) a screenshot note, the transcript
+// lines new to this chat (the newest MAX_TRANSCRIPT characters of them), and the question.
+const MAX_TRANSCRIPT = 30000;
+function buildMessage(text, key, withScreen) {
+  const since = sentUpTo[key] ?? 0;
+  let lines = (state.session?.transcript ?? []).filter((l) => l.createdAt > since);
+  let trimmed = false;
+  for (let n = lines.reduce((sum, l) => sum + l.text.length, 0); n > MAX_TRANSCRIPT && lines.length > 1; trimmed = true) n -= lines.shift().text.length;
   const mode = state.modes.find((m) => m.id === state.activeModeId);
   const modeKey = mode ? `${mode.id}:${mode.updatedAt}` : 'general';
-  const sendMode = mode && modeKey !== lastModeKey; // lastModeKey is set once a send succeeds
+  const sendMode = mode && modeKey !== sentModes[key];
   const files = sendMode && (mode.files ?? []).map((f) => `<file name="${f.name}">\n${f.text}\n</file>`).join('\n');
   const body = [
     sendMode && mode.prompt && `<instructions>\n${mode.prompt}\n</instructions>`,
@@ -510,7 +542,7 @@ function buildMessage(text, since, withScreen) {
     state.outputLanguage !== 'en-US' && `<output_language>\nRespond in ${languageName(state.outputLanguage)}.\n</output_language>`,
     state.smartMode && '<smart_mode>\nThink carefully and reason step by step before answering.\n</smart_mode>',
     withScreen && '<screen>\nA screenshot of my screen is attached.\n</screen>',
-    lines.length && `<audio_transcript>\n${lines.map((l) => `- ${l.role === 'me' ? 'Me' : 'Them'}: ${l.text}`).join('\n')}\n</audio_transcript>`,
+    lines.length && `<audio_transcript>\n${trimmed ? '[earlier transcript trimmed]\n' : ''}${lines.map((l) => `- ${l.role === 'me' ? 'Me' : 'Them'}: ${l.text}`).join('\n')}\n</audio_transcript>`,
     text,
   ].filter(Boolean).join('\n\n');
   return { body, upTo: lines.at(-1)?.createdAt ?? since, modeKey };
@@ -521,7 +553,6 @@ async function ask({ text, display, withScreen = false }) {
   if (running) { pending = { text, display, withScreen }; bridge.cancel(); return; } // newest question wins, like the original
   bumpActivity();
   withScreen ||= state.screenshotMode === 'always';
-  const since = messages.findLast((m) => m.role === 'user')?.transcriptUpTo ?? 0;
   const timing = {
     askedAt: Date.now(), builtAt: null, sentAt: null, firstWordAt: null, finishedAt: null,
     provider: state.provider, withScreen, promptChars: 0, failedOver: false,
@@ -533,32 +564,52 @@ async function ask({ text, display, withScreen = false }) {
   patch({ isChatRunning: true });
   emitMessages();
   try {
-    if (!state.chatId) throw new Error(`No chat connected. Open ${PRODUCT} settings → AI chat and paste a chat link.`);
+    const targets = chatTargets();
+    if (!targets.length) throw new Error(`No chat connected. Open ${PRODUCT} settings → AI chat and paste a chat link.`);
     const image = withScreen ? await screenshot() : null; // the screen as it is when you ask
     if (image) { user.screenshot = image.resize({ width: 480 }).toDataURL(); emitMessages(); }
     await catchUpAudio();
-    const { body, upTo, modeKey } = buildMessage(text, since, withScreen);
-    timing.builtAt = Date.now();
-    timing.promptChars = body.length;
-    user.transcriptUpTo = upTo;
-    const r = await bridge.send({
-      provider: bridge.PROVIDERS[state.provider], chatId: state.chatId, text: body, image,
-      onSent: () => { timing.sentAt = Date.now(); },
-      onUpdate: (u) => {
-        if (timing.firstWordAt === null && u.text) timing.firstWordAt = Date.now();
-        Object.assign(reply, u);
-        send(chat, 'chat-update', reply);
-      },
-    });
-    const now = Date.now();
-    if (timing.firstWordAt === null && r.text) timing.firstWordAt = now;
-    timing.finishedAt = now;
-    timing.how = r.how; // how the end was detected: 'stop-button', or 'quiet' (the 2.5 s fallback)
-    lastModeKey = modeKey; // only now: a failed send must send the mode's instructions again next time
-    Object.assign(reply, r, { status: 'complete' });
+    for (let i = 0; ; i++) {
+      const t = targets[i], p = bridge.PROVIDERS[t.name];
+      const { body, upTo, modeKey } = buildMessage(text, chatKey(t.name, t.chatId), withScreen);
+      Object.assign(timing, { builtAt: Date.now(), promptChars: body.length, provider: t.name });
+      user.transcriptUpTo = upTo;
+      try {
+        const r = await bridge.send({
+          provider: p, chatId: t.chatId, text: body, image,
+          onSent: () => { timing.sentAt = Date.now(); },
+          onUpdate: (u) => {
+            if (timing.firstWordAt === null && u.text) timing.firstWordAt = Date.now();
+            Object.assign(reply, u);
+            send(chat, 'chat-update', reply);
+          },
+        });
+        const now = Date.now();
+        if (timing.firstWordAt === null && r.text) timing.firstWordAt = now;
+        timing.finishedAt = now;
+        timing.how = r.how; // how the end was detected: 'stop-button', or 'quiet' (the 2.5 s fallback)
+        // Only now does this chat count as having the mode and these lines (a new chat: under the ID it got).
+        if (!t.chatId && r.chatId) sessionChats[t.name] = r.chatId;
+        const key = chatKey(t.name, t.chatId || r.chatId);
+        sentModes[key] = modeKey;
+        sentUpTo[key] = upTo;
+        Object.assign(reply, { text: r.text, html: r.html, status: 'complete' });
+        break;
+      } catch (e) {
+        // Switch to the other service only for a recognised problem (e.code), and only before any answer text
+        // arrived: otherwise two half-answers would mix. Then stay on it for the rest of the session.
+        const next = targets[i + 1];
+        if (!e.code || e.cancelled || reply.text || !next) throw e;
+        timing.failedOver = true;
+        timing.problem = e.code;
+        onBackup = next.name !== state.provider;
+        reply.note = `${e.message} Asked ${bridge.PROVIDERS[next.name].name} instead.`;
+        emitMessages();
+      }
+    }
   } catch (e) {
     timing.finishedAt ??= Date.now();
-    timing.problem = e.code; // auth | captcha | limit | selector | network | unknown_stall
+    timing.problem = e.code ?? timing.problem; // auth | captcha | limit | selector | network | unknown_stall
     if (e.code === 'selector' && app.isPackaged) bridge.updateSelectors(USER_DATA); // a fix may be published
     Object.assign(reply, { status: e.cancelled ? 'complete' : 'error', error: e.message });
   }
@@ -573,7 +624,7 @@ function clearChat() {
   if (running) bridge.cancel();
   pending = null;
   messages = [];
-  lastModeKey = null;
+  resetChatRouting();
   emitMessages();
   send(chat, 'chat-clear-input');
   patch({ chatWindowIsExpanded: false });
@@ -607,11 +658,15 @@ const PATCHABLE = new Set([...Object.keys(PERSISTED), 'showChat', 'showDashboard
 ipcMain.handle('get-state', () => state);
 ipcMain.handle('patch-state', (_e, p) => {
   const clean = Object.fromEntries(Object.entries(p).filter(([k]) => PATCHABLE.has(k)));
-  if ('chatId' in clean) clean.chatId = String(clean.chatId).trim().split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
+  // A pasted chat link is reduced to its ID. chatId (the main service's chat) is stored in chatIds.
+  const chatIdOf = (v) => String(v ?? '').trim().split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
+  if ('chatId' in clean) clean.chatIds = { ...state.chatIds, ...clean.chatIds, [clean.provider ?? state.provider]: chatIdOf(clean.chatId) };
+  delete clean.chatId;
+  if (clean.chatIds) clean.chatIds = Object.fromEntries(Object.keys(PERSISTED.chatIds).map((k) => [k, chatIdOf(clean.chatIds[k] ?? state.chatIds[k])]));
   if (clean.showSessionInactivityModal === false) bumpActivity();
   const audioChanged = ['micDeviceId', 'outputDeviceId', 'micProcessing'].some((k) => k in clean && clean[k] !== state[k]);
-  const chatChanged = ['chatId', 'provider'].some((k) => k in clean && clean[k] !== state[k]);
-  if (chatChanged) lastModeKey = null; // a new chat hasn't seen the mode
+  const chatChanged = ['chatIds', 'provider', 'newChatPerSession'].some((k) => k in clean && JSON.stringify(clean[k]) !== JSON.stringify(state[k]));
+  if (chatChanged) onBackup = false; // a new setup gets a fresh try with the main service
   const keysChanged = KEYS.some((k) => k in clean && clean[k] !== state[k]);
   patch(clean);
   if (audioChanged) syncAudio({ restart: true });
@@ -664,7 +719,7 @@ ipcMain.on('mic-test', (_e, on) => {
   });
   syncAudio({ restart: true }); // picks up the mic chosen in the dashboard
 });
-ipcMain.on('login', () => bridge.login(bridge.PROVIDERS[state.provider]));
+ipcMain.on('login', (_e, name) => bridge.login(bridge.PROVIDERS[name in bridge.PROVIDERS ? name : state.provider]));
 ipcMain.handle('list-sessions', () => {
   if (!fs.existsSync(SESSIONS_DIR)) return [];
   return fs.readdirSync(SESSIONS_DIR).filter((f) => f.endsWith('.json'))

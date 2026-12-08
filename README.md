@@ -16,7 +16,7 @@ Doer has three layers.
 - Overlay windows that can be made invisible to screen shares, with global shortcuts and screenshots.
 - Offers to start listening when a meeting starts.
 - Updates itself from GitHub Releases.
-- **Chat bridge** ([doer/chat-bridge.js](doer/chat-bridge.js)): drives a hidden window logged in to ChatGPT or Claude, selected by chat ID. No API key needed. The page selectors may need fixing when either site changes its markup.
+- **Chat bridge** ([doer/chat-bridge.js](doer/chat-bridge.js)): drives a hidden window logged in to ChatGPT or Claude, selected by chat ID. No API key needed. The chat is opened ahead of the first question, and answers stream in as the page changes. If the main service fails before answering (logged out, limit reached, site down…), the question goes to the other one, if it has a chat link. Meeting notes go to a new chat in a separate window. When a site changes its markup, fixed page selectors can be published without a release (see below).
 - **Transcription:** Deepgram ([doer/deepgram.js](doer/deepgram.js)) and Speechmatics ([doer/speechmatics.js](doer/speechmatics.js)) real-time, one primary and the other as automatic fallback ([doer/stt-router.js](doer/stt-router.js)). Silero VAD ([doer/vad.js](doer/vad.js)) runs locally first and decides what to send: audio goes out only while someone is speaking, and when they stop, the utterance is closed so its words arrive promptly.
 
 **Screen UI** (plain HTML: [chat.html](doer/chat.html), [control.html](doer/control.html), [dashboard.html](doer/dashboard.html)): the live transcript, AI answers, past sessions and settings.
@@ -50,7 +50,20 @@ npm run dist     # dist/Doer Setup <version>.exe, unsigned
 npm run release  # builds and publishes a GitHub Release; needs GH_TOKEN with repo access
 ```
 
+Before a release, run `node tools/bridge-check.js --provider all` (close Doer first): it checks the live ChatGPT and Claude pages and times one real answer.
+
 To ship an update, bump `version` in `doer/package.json` and run `npm run release`. Installed copies check every 6 hours and install the update on the next quit. The installer is unsigned, so Windows SmartScreen warns on first install.
+
+### Fixing the chat sites' selectors without a release
+
+Write a `selectors.json` with only the fields that changed, e.g. `{ "providers": { "chatgpt": { "send": "…" } } }` (fields: `input`, `send`, `reply`, `busy`), then:
+
+```
+node tools/sign-selectors.js selectors.json          # needs the private key: ~/.doer/selectors.key or SELECTORS_SIGNING_KEY
+gh release upload selectors selectors.json selectors.sig --clobber
+```
+
+The first time, create the release: `gh release create selectors --prerelease --title "Selector updates" --notes ""` (a prerelease, so auto-update ignores it). Installed copies pick the files up within 6 hours, or right after a page element goes missing. Keep the private key out of the repo, and back it up: without it, no update can be signed.
 
 ## Default shortcuts
 
