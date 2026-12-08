@@ -161,6 +161,10 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
   await waitFor(w, async () => !!(await js(`!!${input}`)) || !!(await diagnose()), 30000, '').catch(() => {});
   const shown = await diagnose(); // logged out / captcha, even when a question box is shown (ChatGPT's logged-out chat)
   if (shown) throw problem(shown, p);
+  // Nothing is typed or pasted unless the page is on the service's own site: a redirect elsewhere (usually a login
+  // page) must never get the question, transcript or screenshot, least of all through the shape-based fallback.
+  const origin = (u) => { try { return new URL(u).origin; } catch { return null; } };
+  if (origin(wc.getURL()) !== origin(p.home)) throw problem('auth', p);
   if (!(await js(`!!${input}`))) throw problem((await diagnose(true)) ?? 'selector', p, 'the question box');
   if (chatId && !wc.getURL().includes(chatId)) throw new Error(`Chat not found on ${p.name}: check the chat link in Doer settings → AI chat.`);
 
@@ -202,16 +206,20 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
     await w.nextChange(250);
   }
 
-  // The answer's text and markup, without a time label the site shows inside it (Claude: "just now" at the end).
+  // The answer's text and markup. A time label the site puts at the very end of the answer (Claude: "just now") is
+  // left out of both, the same way, and only when it isn't the answer's only text.
   const read = `(() => {
-    const r = ${newest};
-    if (!r) return [null, '', !!document.querySelector(${$(p.busy)})];
-    const label = /^(just now|now|\\d+ (seconds?|secs?|minutes?|mins?|hours?|hrs?) ago)$/i;
+    const r = ${newest}, busy = !!document.querySelector(${$(p.busy)});
+    if (!r) return [null, '', busy];
+    const all = [...r.querySelectorAll('*')];
+    const last = all.filter((e) => !e.children.length && e.textContent.trim()).pop();
+    const label = last?.textContent.trim();
+    if (!last || !/^(just now|now|\\d+ (seconds?|secs?|minutes?|mins?|hours?|hrs?) ago)$/i.test(label)
+      || r.textContent.trim().length <= label.length || !r.textContent.trim().endsWith(label)) return [r.innerText, r.innerHTML, busy];
     const c = r.cloneNode(true);
-    c.querySelectorAll('*').forEach((e) => { if (!e.children.length && label.test(e.textContent.trim())) e.remove(); });
-    const text = r.innerText.split('\\n');
-    while (text.length && (!text.at(-1).trim() || label.test(text.at(-1).trim()))) text.pop();
-    return [text.join('\\n'), c.innerHTML, !!document.querySelector(${$(p.busy)})];
+    c.querySelectorAll('*')[all.indexOf(last)].remove();
+    const text = r.innerText.replace(/\\s+$/, '');
+    return [text.endsWith(label) ? text.slice(0, -label.length).replace(/\\s+$/, '') : text, c.innerHTML, busy];
   })()`;
   const start = Date.now();
   let last = '', lastHtml = '', changed = Date.now(), sawBusy = false;
@@ -223,7 +231,8 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
     const [t, html, busy] = await js(read);
     const now = Date.now();
     sawBusy ||= busy;
-    if (t !== null && t !== last) { last = t; lastHtml = html; changed = now; onUpdate({ text: t, html }); }
+    if (t !== null && t !== last) { last = t; changed = now; onUpdate({ text: t, html }); }
+    if (t !== null) lastHtml = html; // the newest markup, even when only it changed
     if (!busy && last && now - changed >= (sawBusy ? TIMING.SETTLE : TIMING.QUIET)) {
       // The chat's ID now: for a new chat, the one the site just gave it.
       const id = wc.getURL().split(/[?#]/)[0].split('/').filter(Boolean).pop();

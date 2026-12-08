@@ -60,6 +60,10 @@ app.whenReady().then(async () => {
     assert.strictEqual((await failure('stall')).code, 'unknown_stall');
     assert.strictEqual((await failure('stall&ratelimit-topic')).code, 'unknown_stall', 'a conversation about rate limits is not a limit');
 
+    // A page that isn't on the service's own site (e.g. a redirect elsewhere) gets nothing typed into it.
+    assert.strictEqual((await bridge.send({ provider: { ...fake, home: 'https://chat.example/' }, chatId: 'abc123', text: 'secret' })
+      .then(() => null, (e) => e))?.code, 'auth', 'off-site page refused');
+
     // Changed markup: the fallback still finds the question box and send button.
     const renamed = await bridge.send({ provider: { ...fake, url: (id) => `${page}?renamed#${id}` }, chatId: 'r1', text: 'new markup' });
     assert.strictEqual(renamed.text, 'files=0 you said: new markup');

@@ -6,7 +6,7 @@ const { pathToFileURL } = require('url');
 const bridge = require('../chat-bridge');
 
 const fakeUrl = pathToFileURL(path.join(__dirname, 'fake-chat.html'));
-bridge.PROVIDERS.chatgpt = { ...bridge.PROVIDERS.chatgpt, url: (id) => `${fakeUrl}#${id}` };
+bridge.PROVIDERS.chatgpt = { ...bridge.PROVIDERS.chatgpt, home: fakeUrl.href, url: (id) => `${fakeUrl}#${id}` };
 app.setPath('userData', path.join(app.getPath('temp'), `doer-test-${process.pid}`));
 require('../main');
 
