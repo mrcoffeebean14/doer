@@ -22,15 +22,9 @@ const PROVIDERS = {
   },
 };
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitFor(check, ms, msg) {
-  const end = Date.now() + ms;
-  while (!(await check().catch(() => false))) {
-    if (Date.now() > end) throw new Error(msg);
-    await sleep(250);
-  }
-}
+// An answer is finished SETTLE ms after the stop button went away with the text unchanged; or, if no stop button
+// was ever seen (its selector drifted), after QUIET ms with no change.
+const TIMING = { SETTLE: 400, QUIET: 2500 };
 
 function chatSession() {
   const s = session.fromPartition('persist:chat');
@@ -39,34 +33,89 @@ function chatSession() {
   return s;
 }
 
-let worker = null;
-function getWorker() {
-  if (worker && !worker.isDestroyed()) return worker;
-  // Shown off-screen rather than hidden so the page keeps rendering while it streams.
-  worker = new BrowserWindow({
+// In the page: calls __doerPush (a DevTools binding, see createWorker) at most every 50 ms while the page changes,
+// so Doer's waits wake as soon as something happens. Injected JS is lost on a page load: open() reinstalls it.
+const WATCH = `(() => {
+  if (window.__doerWatching) return;
+  window.__doerWatching = true;
+  let queued = false;
+  new MutationObserver(() => {
+    if (queued) return;
+    queued = true;
+    setTimeout(() => { queued = false; window.__doerPush?.(''); }, 50);
+  }).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
+})()`;
+
+// A hidden chat window. Shown off-screen rather than hidden so the page keeps rendering while it streams.
+function createWorker() {
+  const w = new BrowserWindow({
     x: -4000, y: -4000, width: 1100, height: 900, show: false, frame: false,
     skipTaskbar: true, focusable: false,
     webPreferences: { session: chatSession(), backgroundThrottling: false },
   });
-  worker.setContentProtection(true);
-  worker.showInactive();
-  worker.webContents.debugger.attach();
+  w.setContentProtection(true);
+  w.showInactive();
+  const dbg = w.webContents.debugger;
+  dbg.attach();
+  let wake = null;
+  dbg.on('message', (_e, method, params) => {
+    if (method === 'Runtime.bindingCalled' && params.name === '__doerPush') wake?.();
+  });
+  // The binding survives page loads. Focus emulation lets focus()/execCommand work without OS focus.
+  w.ready = Promise.all([
+    dbg.sendCommand('Runtime.addBinding', { name: '__doerPush' }),
+    dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }),
+  ]);
+  // Resolves on the page's next change, or after ms at the latest (in case a change isn't reported).
+  w.nextChange = (ms) => new Promise((resolve) => {
+    const done = () => { clearTimeout(t); wake = null; resolve(); };
+    const t = setTimeout(done, ms);
+    wake = done;
+  });
+  return w;
+}
+
+let worker = null;
+function getWorker() {
+  if (!worker || worker.isDestroyed()) worker = createWorker();
   return worker;
 }
 
-async function sendNow({ provider: p, chatId, text, image, onUpdate = () => {}, onSent = () => {} }) {
-  const wc = getWorker().webContents;
+// Closes a temporary worker. close(), not destroy(): a page loaded right after a destroyed one on the same
+// session fails (ERR_FAILED).
+function closeWorker(w) {
+  if (w.isDestroyed()) return Promise.resolve();
+  const closed = new Promise((r) => w.once('closed', r));
+  w.close();
+  return closed;
+}
+
+async function waitFor(w, check, ms, msg) {
+  const end = Date.now() + ms;
+  while (!(await check().catch(() => false))) {
+    if (Date.now() > end) throw new Error(msg);
+    await w.nextChange(250);
+  }
+}
+
+// Loads the chat (a new one, at the provider's home page, when chatId is empty).
+async function open(w, p, chatId) {
+  const wc = w.webContents;
+  const url = chatId ? p.url(encodeURIComponent(chatId)) : p.home;
+  if (wc.getURL() !== url) await wc.loadURL(url);
+  await w.ready;
+  await wc.executeJavaScript(WATCH, true);
+}
+
+async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {}, onSent = () => {}, isCancelled = () => false }) {
+  const wc = w.webContents;
   const js = (code) => wc.executeJavaScript(code, true);
   const $ = JSON.stringify;
 
-  const url = p.url(encodeURIComponent(chatId));
-  if (wc.getURL() !== url) await wc.loadURL(url);
-  // Lets focus()/execCommand work even though this window never has OS focus.
-  await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
-
-  await waitFor(() => js(`!!document.querySelector(${$(p.input)})`), 30000,
+  await open(w, p, chatId);
+  await waitFor(w, () => js(`!!document.querySelector(${$(p.input)})`), 30000,
     'Chat box not found. Log in first and check the chat ID.');
-  if (!wc.getURL().includes(chatId)) throw new Error('Chat not found: wrong chat ID, or not logged in.');
+  if (chatId && !wc.getURL().includes(chatId)) throw new Error('Chat not found: wrong chat ID, or not logged in.');
 
   // Old turns get virtualized (unmounted), so mark existing replies instead of counting them.
   await js(`document.querySelectorAll(${$(p.reply)}).forEach((e) => { e.dataset.doerSeen = '1'; })`);
@@ -86,40 +135,63 @@ async function sendNow({ provider: p, chatId, text, image, onUpdate = () => {}, 
   }
   await js(`document.execCommand('insertText', false, ${$(text)})`);
 
-  await waitFor(() => js(`(b => !!b && !b.disabled)(document.querySelector(${$(p.send)}))`), 60000,
+  await waitFor(w, () => js(`(b => !!b && !b.disabled)(document.querySelector(${$(p.send)}))`), 60000,
     'Send button stayed disabled (did the screenshot upload fail?)');
   await js(`document.querySelector(${$(p.send)}).click()`);
   onSent();
 
-  await waitFor(() => js(`!!${newest}`), 60000, 'No reply appeared.');
+  await waitFor(w, () => js(`!!${newest}`), 60000, 'No reply appeared.');
 
   const read = `(() => { const r = ${newest}; return [r?.innerText ?? null, r?.innerHTML ?? '', !!document.querySelector(${$(p.busy)})]; })()`;
   const start = Date.now();
-  let last = '', lastHtml = '', changed = Date.now();
+  let last = '', lastHtml = '', changed = Date.now(), sawBusy = false;
   for (;;) {
-    if (cancelled) {
+    if (isCancelled()) {
       await js(`document.querySelector(${$(p.busy)})?.click()`).catch(() => {});
       throw Object.assign(new Error('Cancelled'), { cancelled: true });
     }
     const [t, html, busy] = await js(read);
-    if (t !== null && t !== last) { last = t; lastHtml = html; changed = Date.now(); onUpdate({ text: t, html }); }
-    // 2.5s of silence with no stop button = done (covers a stop-button selector that drifted).
-    else if (!busy && Date.now() - changed > 2500) return { text: last, html: lastHtml };
-    if (Date.now() - start > 5 * 60000) throw new Error('Reply timed out.');
-    await sleep(300);
+    const now = Date.now();
+    sawBusy ||= busy;
+    if (t !== null && t !== last) { last = t; lastHtml = html; changed = now; onUpdate({ text: t, html }); }
+    if (!busy && last && now - changed >= (sawBusy ? TIMING.SETTLE : TIMING.QUIET)) {
+      // The chat's ID now: for a new chat, the one the site just gave it.
+      const id = wc.getURL().split(/[?#]/)[0].split('/').filter(Boolean).pop();
+      return { text: last, html: lastHtml, how: sawBusy ? 'stop-button' : 'quiet', chatId: chatId || id };
+    }
+    if (now - start > 5 * 60000) throw new Error('Reply timed out.');
+    await w.nextChange(busy || !last ? 250 : 100);
   }
 }
 
-// One worker window, so requests run one at a time.
+// Live questions: one worker window, so they run one at a time.
 let chain = Promise.resolve();
 let cancelled = false;
 function send(opts) {
-  const job = chain.then(() => { cancelled = false; return sendNow(opts); });
+  const job = chain.then(() => { cancelled = false; return sendNow(getWorker(), { ...opts, isCancelled: () => cancelled }); });
   chain = job.catch(() => {});
   return job;
 }
 // Stops the reply currently streaming (clicks the site's stop button).
 function cancel() { cancelled = true; }
+
+// Opens the chat ahead of the first question, so that question doesn't wait for the page to load. Best effort.
+function warmup({ provider, chatId }) {
+  if (!provider) return;
+  chain = chain.then(() => open(getWorker(), provider, chatId)).catch(() => {});
+}
+
+// Meeting notes: in a new chat, in a window of their own that's closed afterwards. Never in the live chat: the
+// site refuses a second message while one is streaming, and the live window could read the notes as its answer.
+let notesChain = Promise.resolve();
+function sendFresh(opts) {
+  const job = notesChain.then(async () => {
+    const w = createWorker();
+    try { return await sendNow(w, { ...opts, chatId: '' }); } finally { await closeWorker(w); }
+  });
+  notesChain = job.catch(() => {});
+  return job;
+}
 
 function login(p) {
   const w = new BrowserWindow({
@@ -131,4 +203,4 @@ function login(p) {
   w.on('closed', () => { worker?.destroy(); worker = null; });
 }
 
-module.exports = { PROVIDERS, chatSession, send, cancel, login };
+module.exports = { PROVIDERS, TIMING, chatSession, send, sendFresh, cancel, warmup, login };

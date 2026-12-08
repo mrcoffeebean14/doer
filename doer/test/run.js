@@ -1,21 +1,28 @@
 // Bridge self-check: runs chat-bridge against test/fake-chat.html inside Electron.
-const { app, nativeImage } = require('electron');
+const { app, nativeImage, BrowserWindow } = require('electron');
 const assert = require('assert');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const bridge = require('../chat-bridge');
 
-const fake = { ...bridge.PROVIDERS.chatgpt, url: (id) => `${pathToFileURL(path.join(__dirname, 'fake-chat.html'))}#${id}` };
+const page = pathToFileURL(path.join(__dirname, 'fake-chat.html')).href;
+const fake = { ...bridge.PROVIDERS.chatgpt, home: page, url: (id) => `${page}#${id}` };
 const png = nativeImage.createFromBuffer(Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
 
 app.whenReady().then(async () => {
   try {
     const updates = [];
-    const a = await bridge.send({ provider: fake, chatId: 'abc123', text: 'hello world', image: png, onUpdate: (u) => updates.push(u) });
+    let lastUpdate = 0;
+    const a = await bridge.send({ provider: fake, chatId: 'abc123', text: 'hello world', image: png, onUpdate: (u) => { updates.push(u); lastUpdate = Date.now(); } });
     assert.strictEqual(a.text, 'files=1 you said: hello world');
     assert.match(a.html, /files=1/);
     assert(updates.length > 1, 'reply should stream in pieces');
+    // Finished by the stop button going away: SETTLE (400 ms) after the last words, not the 2.5 s quiet fallback.
+    const tail = Date.now() - lastUpdate;
+    assert.strictEqual(a.how, 'stop-button');
+    assert(tail < bridge.TIMING.SETTLE + 400, `answer should end ~400 ms after its last words, took ${tail} ms`);
+    console.log(`finished ${tail} ms after the last words`);
 
     const b = await bridge.send({ provider: fake, chatId: 'abc123', text: 'again' });
     assert.strictEqual(b.text, 'files=1 you said: again', 'second ask reads the newest reply only');
@@ -26,6 +33,21 @@ app.whenReady().then(async () => {
     setTimeout(bridge.cancel, 900);
     await assert.rejects(c, (e) => e.cancelled === true);
     assert.strictEqual((await d).text, 'files=1 you said: after');
+    // No stop button ever seen (selector drifted): the 2.5 s quiet rule still ends the answer.
+    const quiet = await bridge.send({ provider: { ...fake, url: (id) => `${page}?nostop#${id}` }, chatId: 'q1', text: 'no stop' });
+    assert.strictEqual(quiet.how, 'quiet');
+    assert.strictEqual(quiet.text, 'files=0 you said: no stop');
+
+    // Notes run in a new chat in their own window, at the same time as a live answer, without crossing them.
+    const windows = BrowserWindow.getAllWindows().length;
+    const [live, notes] = await Promise.all([
+      bridge.send({ provider: fake, chatId: 'abc123', text: 'live question' }),
+      bridge.sendFresh({ provider: fake, text: 'notes please' }),
+    ]);
+    assert.strictEqual(live.text, 'files=0 you said: live question'); // files: counted per page load (the q1 chat loaded since)
+    assert.strictEqual(notes.text, 'files=0 you said: notes please', 'notes get their own new chat');
+    assert.strictEqual(BrowserWindow.getAllWindows().length, windows, 'the notes window is closed afterwards');
+
     console.log('PASS');
     app.exit(0);
   } catch (e) {

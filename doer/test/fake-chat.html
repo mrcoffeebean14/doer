@@ -1,6 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
-<!-- Mimics the ChatGPT composer DOM the bridge relies on. -->
+<!-- Mimics the ChatGPT composer DOM the bridge relies on. ?nostop: no stop button while replying (as if its
+     selector had drifted). -->
 <div id="log"></div>
 <div id="prompt-textarea" contenteditable="true"></div>
 <button id="composer-submit-button" disabled>Send</button>
@@ -19,7 +20,7 @@
     document.getElementById('log').append(msg);
     const stop = document.createElement('button');
     stop.dataset.testid = 'stop-button';
-    document.body.append(stop);
+    if (!location.search.includes('nostop')) document.body.append(stop);
     const words = `files=${files} you said: ${q}`.split(' ');
     let i = 0;
     const t = setInterval(() => {

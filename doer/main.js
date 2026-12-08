@@ -354,6 +354,7 @@ function startSession() {
   });
   syncAudio();
   vad.loadVad(MODELS_DIR).catch((e) => patch({ transcriberStatus: `Speech detection failed to load: ${e.message}` }));
+  warmChat();
   bumpActivity();
 }
 
@@ -477,6 +478,9 @@ let running = null, pending = null, lastModeKey = null;
 const languageName = (code) => new Intl.DisplayNames(['en'], { type: 'language' }).of(code.split('-')[0]);
 const emitMessages = () => send(chat, 'chat-messages', messages);
 
+// Opens the chat in its hidden window ahead of the first question, so that question doesn't wait for the page.
+const warmChat = () => state.chatId && bridge.warmup({ provider: bridge.PROVIDERS[state.provider], chatId: state.chatId });
+
 async function screenshot() {
   patch({ isCapturingScreenshot: true }); // keeps the overlay out of its own screenshot
   try {
@@ -549,6 +553,7 @@ async function ask({ text, display, withScreen = false }) {
     const now = Date.now();
     if (timing.firstWordAt === null && r.text) timing.firstWordAt = now;
     timing.finishedAt = now;
+    timing.how = r.how; // how the end was detected: 'stop-button', or 'quiet' (the 2.5 s fallback)
     lastModeKey = modeKey; // only now: a failed send must send the mode's instructions again next time
     Object.assign(reply, r, { status: 'complete' });
   } catch (e) {
@@ -583,8 +588,9 @@ async function generateNotes(id) {
     { title: 'Action Items', prompt: 'All action items that were said I would do after the meeting.' },
   ];
   const transcript = s.transcript.map((l) => `- ${l.role === 'me' ? 'Me' : 'Them'}: ${l.text}`).join('\n') || '(no transcript)';
-  const r = await bridge.send({
-    provider: bridge.PROVIDERS[state.provider], chatId: state.chatId,
+  // In a new chat, in a window of its own: never collides with a live question (see chat-bridge sendFresh).
+  const r = await bridge.sendFresh({
+    provider: bridge.PROVIDERS[state.provider],
     text: `Write meeting notes for the conversation below, with exactly these sections:\n${sections.map((x) => `## ${x.title}\n${x.prompt}`).join('\n')}\n\n<audio_transcript>\n${transcript}\n</audio_transcript>`,
   });
   s.notes = r;
@@ -602,11 +608,13 @@ ipcMain.handle('patch-state', (_e, p) => {
   if ('chatId' in clean) clean.chatId = String(clean.chatId).trim().split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
   if (clean.showSessionInactivityModal === false) bumpActivity();
   const audioChanged = ['micDeviceId', 'outputDeviceId', 'micProcessing'].some((k) => k in clean && clean[k] !== state[k]);
-  if (['chatId', 'provider'].some((k) => k in clean && clean[k] !== state[k])) lastModeKey = null; // a new chat hasn't seen the mode
+  const chatChanged = ['chatId', 'provider'].some((k) => k in clean && clean[k] !== state[k]);
+  if (chatChanged) lastModeKey = null; // a new chat hasn't seen the mode
   const keysChanged = KEYS.some((k) => k in clean && clean[k] !== state[k]);
   patch(clean);
   if (audioChanged) syncAudio({ restart: true });
   if (keysChanged) listening?.reset(); // a fixed key gets a fresh try, starting with the primary
+  if (chatChanged) warmChat();
 
 });
 ipcMain.handle('get-messages', () => messages);
@@ -697,6 +705,7 @@ app.whenReady().then(() => {
   for (const k of KEYS) state[k] = openKey(state[k]);
   app.setAppUserModelId('com.doer.app'); // = build.appId; Windows toasts need it
   createWindows();
+  warmChat();
   update();
   screen.on('display-metrics-changed', () => moveControlBy(0, 0));
   setInterval(checkMeetings, 5000);

@@ -5,6 +5,7 @@
 //
 //   node tools/bridge-check.js [--provider chatgpt|claude|all] [--chat <id|url>] [--prompt "..."]
 //   node tools/bridge-check.js --no-send     page elements only, nothing is sent
+//   node tools/bridge-check.js --typing      also time typing vs pasting a long message (nothing is sent)
 //   node tools/bridge-check.js --fake        against test/fake-chat.html (no account needed)
 //   node tools/bridge-check.js --show        show the chat window (e.g. to see why it fails)
 const fs = require('fs');
@@ -18,7 +19,7 @@ const { values: o } = parseArgs({
   args,
   options: {
     provider: { type: 'string' }, chat: { type: 'string' }, prompt: { type: 'string', default: 'Reply with just the single word: OK' },
-    'no-send': { type: 'boolean' }, fake: { type: 'boolean' }, show: { type: 'boolean' },
+    'no-send': { type: 'boolean' }, fake: { type: 'boolean' }, show: { type: 'boolean' }, typing: { type: 'boolean' },
   },
 });
 
@@ -49,13 +50,39 @@ async function checkElements(p, url) {
     await win.loadURL(url);
     let input = 0;
     for (const end = Date.now() + 30000; !(input = await count(p.input)) && Date.now() < end;) await sleep(100);
-    return { loadMs: Date.now() - t0, url: win.webContents.getURL(), input, send: await count(p.send), replies: await count(p.reply) };
+    const found = { loadMs: Date.now() - t0, url: win.webContents.getURL(), input, send: await count(p.send), replies: await count(p.reply) };
+    if (o.typing && input) found.typing = await timeTyping(js, p);
+    return found;
   } finally {
     // close(), not destroy(): a page loaded right after a destroyed one on the same session fails (ERR_FAILED).
     const closed = new Promise((r) => win.once('closed', r));
     win.close();
     await closed;
   }
+}
+
+// Typing a long message (as Doer does: execCommand insertText) vs pasting it in one go. A site may turn a long
+// paste into an attachment instead of text; that's reported too. The box is cleared after each; nothing is sent.
+async function timeTyping(js, p) {
+  const text = 'Long transcript line for the typing test. '.repeat(500); // ~21,000 characters
+  const $ = JSON.stringify;
+  const box = `document.querySelector(${$(p.input)})`;
+  const clear = () => js(`${box}.focus(); document.execCommand('selectAll'); document.execCommand('delete')`);
+  const result = {};
+  for (const [way, code] of [
+    ['typed', `document.execCommand('insertText', false, ${$(text)})`],
+    ['pasted', `(() => { const dt = new DataTransfer(); dt.setData('text/plain', ${$(text)});
+      ${box}.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`],
+  ]) {
+    await clear();
+    const t0 = Date.now();
+    await js(`${box}.focus(); ${code}`);
+    let len = 0;
+    for (const end = Date.now() + 10000; (len = await js(`${box}.innerText.length`)) < text.length * 0.9 && Date.now() < end;) await sleep(20);
+    result[way] = { ms: Date.now() - t0, asText: len >= text.length * 0.9 };
+    await clear();
+  }
+  return result;
 }
 
 // One real question through bridge.send, timed the way Doer times it (main.js ask()).
@@ -91,6 +118,9 @@ app.whenReady().then(async () => {
       const el = await checkElements(p, p.url(encodeURIComponent(chatId)));
       const fine = el.input > 0 && el.url.includes(chatId);
       console.log(`  page loaded in ${ms(el.loadMs)}: question box ${el.input ? 'found' : 'MISSING'}, send button ${el.send ? 'found' : 'not shown yet (normal before typing)'}, earlier answers ${el.replies}`);
+      if (el.typing) for (const [way, r] of Object.entries(el.typing)) {
+        console.log(`  ${way} 21k chars: ${r.asText ? `${r.ms} ms` : 'did not land as text (the site may have made it an attachment)'}`);
+      }
       if (!el.url.includes(chatId)) console.log(`  redirected to ${el.url}: logged out, or the chat doesn't exist`);
       if (!fine) { ok = false; continue; }
       if (o['no-send']) continue;
