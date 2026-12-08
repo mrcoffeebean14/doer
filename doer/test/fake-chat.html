@@ -1,13 +1,28 @@
 <!doctype html>
 <meta charset="utf-8">
-<!-- Mimics the ChatGPT composer DOM the bridge relies on. ?nostop: no stop button while replying (as if its
-     selector had drifted). -->
+<!-- Mimics the ChatGPT composer DOM the bridge relies on. Query flags (before the #chat-id):
+     ?nostop   no stop button while replying (as if its selector had drifted)
+     ?limit    sending shows a usage-limit banner and no reply
+     ?auth     logged out: a login button, no question box
+     ?stall    sending does nothing
+     ?renamed  the question box and send button have new markup (only the bridge's fallback finds them)
+     ?ratelimit-topic  the conversation itself talks about rate limits (must not look like a limit) -->
 <div id="log"></div>
 <div id="prompt-textarea" contenteditable="true"></div>
 <button id="composer-submit-button" disabled>Send</button>
 <script>
+  const flag = (f) => new URLSearchParams(location.search).has(f);
   const box = document.getElementById('prompt-textarea');
   const btn = document.getElementById('composer-submit-button');
+  if (flag('auth')) {
+    box.remove(); btn.remove();
+    document.body.insertAdjacentHTML('beforeend', '<button data-testid="login-button">Log in</button>');
+  }
+  if (flag('renamed')) { box.id = 'editor-v2'; btn.id = ''; btn.setAttribute('aria-label', 'Send prompt'); }
+  if (flag('ratelimit-topic')) {
+    document.getElementById('log').insertAdjacentHTML('beforeend',
+      '<div data-message-author-role="user">How would you design a rate limit? What if a client reached the limit?</div>');
+  }
   let files = 0;
   box.addEventListener('paste', (e) => { files += e.clipboardData.files.length; e.preventDefault(); });
   box.addEventListener('input', () => { btn.disabled = !box.textContent.trim(); });
@@ -15,12 +30,17 @@
     const q = box.textContent;
     box.textContent = '';
     btn.disabled = true;
+    if (flag('stall')) return;
+    if (flag('limit')) {
+      document.body.insertAdjacentHTML('beforeend', '<div role="alert">You\'ve reached your usage limit. Try again later.</div>');
+      return;
+    }
     const msg = document.createElement('div');
     msg.dataset.messageAuthorRole = 'assistant';
     document.getElementById('log').append(msg);
     const stop = document.createElement('button');
     stop.dataset.testid = 'stop-button';
-    if (!location.search.includes('nostop')) document.body.append(stop);
+    if (!flag('nostop')) document.body.append(stop);
     const words = `files=${files} you said: ${q}`.split(' ');
     let i = 0;
     const t = setInterval(() => {

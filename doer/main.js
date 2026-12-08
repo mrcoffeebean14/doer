@@ -558,6 +558,8 @@ async function ask({ text, display, withScreen = false }) {
     Object.assign(reply, r, { status: 'complete' });
   } catch (e) {
     timing.finishedAt ??= Date.now();
+    timing.problem = e.code; // auth | captcha | limit | selector | network | unknown_stall
+    if (e.code === 'selector' && app.isPackaged) bridge.updateSelectors(USER_DATA); // a fix may be published
     Object.assign(reply, { status: e.cancelled ? 'complete' : 'error', error: e.message });
   }
   running = null;
@@ -710,8 +712,9 @@ app.whenReady().then(() => {
   screen.on('display-metrics-changed', () => moveControlBy(0, 0));
   setInterval(checkMeetings, 5000);
   // Updates come from GitHub Releases (see "build" in package.json); only an installed build can update.
+  // Page selector fixes for the chat sites, published between releases (see chat-bridge updateSelectors).
   if (app.isPackaged) {
-    const check = () => autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+    const check = () => { autoUpdater.checkForUpdatesAndNotify().catch(() => {}); bridge.updateSelectors(USER_DATA); };
     check();
     setInterval(check, 6 * 3600e3);
   }

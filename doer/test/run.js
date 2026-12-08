@@ -1,6 +1,7 @@
 // Bridge self-check: runs chat-bridge against test/fake-chat.html inside Electron.
 const { app, nativeImage, BrowserWindow } = require('electron');
 const assert = require('assert');
+const crypto = require('crypto');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const bridge = require('../chat-bridge');
@@ -47,6 +48,32 @@ app.whenReady().then(async () => {
     assert.strictEqual(live.text, 'files=0 you said: live question'); // files: counted per page load (the q1 chat loaded since)
     assert.strictEqual(notes.text, 'files=0 you said: notes please', 'notes get their own new chat');
     assert.strictEqual(BrowserWindow.getAllWindows().length, windows, 'the notes window is closed afterwards');
+
+    // Problems are named (the app shows them, and switches providers on them).
+    bridge.TIMING.STALL = 1500;
+    const failure = (flags) => bridge.send({ provider: { ...fake, url: (id) => `${page}?${flags}#${id}` }, chatId: 'p1', text: 'x' })
+      .then(() => assert.fail(`?${flags} should fail`), (e) => e);
+    assert.strictEqual((await failure('limit')).code, 'limit');
+    const t0 = Date.now();
+    assert.strictEqual((await failure('auth')).code, 'auth');
+    assert(Date.now() - t0 < 5000, 'logged out is reported at once, not after the 30 s wait for the question box');
+    assert.strictEqual((await failure('stall')).code, 'unknown_stall');
+    assert.strictEqual((await failure('stall&ratelimit-topic')).code, 'unknown_stall', 'a conversation about rate limits is not a limit');
+
+    // Changed markup: the fallback still finds the question box and send button.
+    const renamed = await bridge.send({ provider: { ...fake, url: (id) => `${page}?renamed#${id}` }, chatId: 'r1', text: 'new markup' });
+    assert.strictEqual(renamed.text, 'files=0 you said: new markup');
+
+    // Selector updates apply only with a valid signature from the right key.
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const data = Buffer.from(JSON.stringify({ providers: { claude: { busy: '.new-stop' } } }));
+    const sig = crypto.sign(null, data, privateKey).toString('base64');
+    assert.strictEqual(bridge.applySignedSelectors(Buffer.from(data.toString().replace('.new-stop', '.evil')), sig, pub), false, 'tampered');
+    assert.strictEqual(bridge.applySignedSelectors(data, sig), false, 'signed with another key');
+    assert.notStrictEqual(bridge.PROVIDERS.claude.busy, '.evil');
+    assert.strictEqual(bridge.applySignedSelectors(data, sig, pub), true);
+    assert.strictEqual(bridge.PROVIDERS.claude.busy, '.new-stop');
 
     console.log('PASS');
     app.exit(0);

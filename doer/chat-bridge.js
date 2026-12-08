@@ -1,10 +1,14 @@
 // Drives a logged-in ChatGPT / Claude web chat (by chat ID) inside a hidden window.
 const { BrowserWindow, session } = require('electron');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
 // ponytail: selectors checked against both live sites on 2026-12-04 (stop buttons unverified);
 // when a site redesigns, fix them here. Old + new ChatGPT markup are both listed.
 const PROVIDERS = {
   chatgpt: {
+    name: 'ChatGPT',
     home: 'https://chatgpt.com/',
     url: (id) => `https://chatgpt.com/c/${id}`,
     input: 'div.ProseMirror[contenteditable="true"], #prompt-textarea',
@@ -13,6 +17,7 @@ const PROVIDERS = {
     busy: 'form button[aria-label^="Stop"], [data-testid="stop-button"]',
   },
   claude: {
+    name: 'Claude',
     home: 'https://claude.ai/',
     url: (id) => `https://claude.ai/chat/${id}`,
     input: 'div.ProseMirror[contenteditable="true"]',
@@ -22,9 +27,42 @@ const PROVIDERS = {
   },
 };
 
+// When a provider's own selectors find nothing (the site changed), these find the question box and send button by
+// shape: the last visible editable box / send-looking button. Answers have no such fallback: guessing which
+// element is the answer could show your own question back as the reply.
+const FALLBACK = { input: '[contenteditable="true"], textarea', send: 'button[aria-label*="send" i], button[type="submit"]' };
+
 // An answer is finished SETTLE ms after the stop button went away with the text unchanged; or, if no stop button
-// was ever seen (its selector drifted), after QUIET ms with no change.
-const TIMING = { SETTLE: 400, QUIET: 2500 };
+// was ever seen (its selector drifted), after QUIET ms with no change. STALL: no answer and no stop button this
+// long after sending = something is wrong.
+const TIMING = { SETTLE: 400, QUIET: 2500, STALL: 15000 };
+
+// ---------------------------------------------------------------- what went wrong
+// Each failure carries a code, so the caller can decide (e.g. switch to the other chat provider).
+const PROBLEMS = {
+  auth: (p) => `You're not logged in to ${p.name}. Open Doer settings → AI chat → Log in.`,
+  captcha: (p) => `${p.name} is asking to verify you're human. Open Doer settings → AI chat → Log in, complete the check, then close the window.`,
+  limit: (p) => `${p.name} says you've reached a usage or rate limit.`,
+  selector: (p, what) => `${p.name} has changed its page: Doer can't find ${what}. Update Doer.`,
+  network: (p, why) => `Can't reach ${p.name} (${why}).`,
+  unknown_stall: (p) => `${p.name} didn't start answering within ${TIMING.STALL / 1000} s.`,
+};
+const problem = (code, p, detail) => Object.assign(new Error(PROBLEMS[code](p, detail)), { code });
+
+// In the page: the problem it shows, if any. Logged out and captcha are checked on every send, so only by signs that
+// can't appear on a working page. withText (failure paths only: slow on a long chat) also looks for a limit message
+// in the page's own text, skipping the conversation (an interview *about* rate limits mustn't look like one).
+// English only: in another language a limit shows up as unknown_stall instead.
+const DIAGNOSE = (withText, conversation) => `(() => {
+  if (/^just a moment/i.test(document.title) || document.querySelector('iframe[src*="challenges.cloudflare.com"], #challenge-form, [name="cf-turnstile-response"]')) return 'captcha';
+  if (/\\/(auth|login|log-in|signin)(\\/|$)/i.test(location.pathname) || document.querySelector('[data-testid="login-button"]')) return 'auth';
+  if (!${withText}) return null;
+  const skip = ${JSON.stringify(conversation)} + ', [data-message-author-role], [data-testid="user-message"], script, style';
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let text = '';
+  for (let n; (n = walk.nextNode());) if (!n.parentElement?.closest(skip)) text += n.data + ' ';
+  return /(reached|hit) (your|the) (\\w+ )?(usage |message |rate )?limit|usage limit|message limit|too many (messages|requests)|rate limit/i.test(text) ? 'limit' : null;
+})()`;
 
 function chatSession() {
   const s = session.fromPartition('persist:chat');
@@ -102,7 +140,10 @@ async function waitFor(w, check, ms, msg) {
 async function open(w, p, chatId) {
   const wc = w.webContents;
   const url = chatId ? p.url(encodeURIComponent(chatId)) : p.home;
-  if (wc.getURL() !== url) await wc.loadURL(url);
+  if (wc.getURL() !== url) {
+    // ERR_ABORTED = the site redirected (e.g. to its login page): carry on, the checks below say what happened.
+    await wc.loadURL(url).catch((e) => { if (!/ERR_ABORTED/.test(e.message)) throw problem('network', p, e.message.split(' loading')[0]); });
+  }
   await w.ready;
   await wc.executeJavaScript(WATCH, true);
 }
@@ -111,16 +152,22 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
   const wc = w.webContents;
   const js = (code) => wc.executeJavaScript(code, true);
   const $ = JSON.stringify;
+  // The element for a selector, or else the last visible one matching its shape-based fallback.
+  const find = (sel, fallback) => `(document.querySelector(${$(sel)}) ?? [...document.querySelectorAll(${$(fallback)})].filter((e) => e.offsetParent).pop())`;
+  const input = find(p.input, FALLBACK.input), sendBtn = find(p.send, FALLBACK.send);
+  const diagnose = (withText = false) => js(DIAGNOSE(withText, p.reply)).catch(() => null);
 
   await open(w, p, chatId);
-  await waitFor(w, () => js(`!!document.querySelector(${$(p.input)})`), 30000,
-    'Chat box not found. Log in first and check the chat ID.');
-  if (chatId && !wc.getURL().includes(chatId)) throw new Error('Chat not found: wrong chat ID, or not logged in.');
+  await waitFor(w, async () => !!(await js(`!!${input}`)) || !!(await diagnose()), 30000, '').catch(() => {});
+  const shown = await diagnose(); // logged out / captcha, even when a question box is shown (ChatGPT's logged-out chat)
+  if (shown) throw problem(shown, p);
+  if (!(await js(`!!${input}`))) throw problem((await diagnose(true)) ?? 'selector', p, 'the question box');
+  if (chatId && !wc.getURL().includes(chatId)) throw new Error(`Chat not found on ${p.name}: check the chat link in Doer settings → AI chat.`);
 
   // Old turns get virtualized (unmounted), so mark existing replies instead of counting them.
   await js(`document.querySelectorAll(${$(p.reply)}).forEach((e) => { e.dataset.doerSeen = '1'; })`);
   const newest = `[...document.querySelectorAll(${$(p.reply)})].filter((e) => !e.dataset.doerSeen).pop()`;
-  await js(`document.querySelector(${$(p.input)}).focus()`);
+  await js(`${input}.focus()`);
 
   if (image) {
     await js(`(() => {
@@ -129,18 +176,31 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       const dt = new DataTransfer();
       dt.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
-      document.querySelector(${$(p.input)}).dispatchEvent(
-        new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      ${input}.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     })()`);
   }
   await js(`document.execCommand('insertText', false, ${$(text)})`);
 
-  await waitFor(w, () => js(`(b => !!b && !b.disabled)(document.querySelector(${$(p.send)}))`), 60000,
-    'Send button stayed disabled (did the screenshot upload fail?)');
-  await js(`document.querySelector(${$(p.send)}).click()`);
+  const canSend = () => js(`(b => !!b && !b.disabled)(${sendBtn})`);
+  await waitFor(w, canSend, 60000, '').catch(() => {});
+  if (!(await canSend())) {
+    const why = await diagnose(true); // a limit often disables the send button
+    if (why) throw problem(why, p);
+    throw new Error(await js(`!!${sendBtn}`) ? 'The send button stayed disabled (did the screenshot upload fail?)' : PROBLEMS.selector(p, 'the send button'));
+  }
+  await js(`${sendBtn}.click()`);
   onSent();
 
-  await waitFor(w, () => js(`!!${newest}`), 60000, 'No reply appeared.');
+  // Wait for the answer to appear. No answer and no stop button for STALL = a problem: say which if the page shows it.
+  const sentAt = Date.now();
+  let checked = 0;
+  while (!(await js(`!!${newest}`))) {
+    const since = Date.now() - sentAt;
+    if (since - checked >= 1000) { checked = since; const why = await diagnose(true); if (why) throw problem(why, p); }
+    if (since > TIMING.STALL && !(await js(`!!document.querySelector(${$(p.busy)})`))) throw problem('unknown_stall', p);
+    if (since > 60000) throw problem('unknown_stall', p);
+    await w.nextChange(250);
+  }
 
   const read = `(() => { const r = ${newest}; return [r?.innerText ?? null, r?.innerHTML ?? '', !!document.querySelector(${$(p.busy)})]; })()`;
   const start = Date.now();
@@ -193,6 +253,54 @@ function sendFresh(opts) {
   return job;
 }
 
+// ---------------------------------------------------------------- selector updates
+// When a site changes its page, fixed selectors can reach users without an app release: a selectors.json signed with
+// Doer's Ed25519 key (tools/sign-selectors.js; the private key never enters the repo) is published on the GitHub
+// release tagged "selectors" (a prerelease, so the auto-updater ignores it). Only data, never code, and only these
+// fields; anything unsigned or malformed is ignored and the built-in selectors stay.
+const SELECTORS_KEY = 'MCowBQYDK2VwAyEAjQOmBpUpTd3qfpYmKA2fCsMF5w/iHhmCHoduVb2t6Ck='; // public key (SPKI, base64)
+const SELECTORS_URL = 'https://github.com/mrcoffeebean14/doer/releases/download/selectors/';
+const SELECTOR_FIELDS = ['input', 'send', 'reply', 'busy'];
+
+// Applies a signed selectors.json ({ providers: { chatgpt: { input, send, reply, busy }, claude: {...} } }).
+// True when the signature is valid and it was applied.
+function applySignedSelectors(data, sig, publicKey = SELECTORS_KEY) {
+  let ok = false;
+  try {
+    const key = crypto.createPublicKey({ key: Buffer.from(publicKey, 'base64'), format: 'der', type: 'spki' });
+    ok = crypto.verify(null, data, key, Buffer.from(String(sig).trim(), 'base64'));
+  } catch { return false; }
+  if (!ok) return false;
+  let json;
+  try { json = JSON.parse(data); } catch { return false; }
+  for (const [name, sel] of Object.entries(json?.providers ?? {})) {
+    if (!PROVIDERS[name] || typeof sel !== 'object') continue;
+    for (const f of SELECTOR_FIELDS) if (typeof sel[f] === 'string' && sel[f] && sel[f].length < 500) PROVIDERS[name][f] = sel[f];
+  }
+  return true;
+}
+
+// Uses the cached update, then fetches a newer one (at most hourly). Best effort: offline just keeps what's there.
+let lastFetch = 0;
+async function updateSelectors(dir) {
+  const file = (n) => path.join(dir, `selectors.${n}`);
+  try { applySignedSelectors(fs.readFileSync(file('json')), fs.readFileSync(file('sig'), 'utf8')); } catch {}
+  if (Date.now() - lastFetch < 3600e3) return;
+  lastFetch = Date.now();
+  try {
+    const get = async (n) => {
+      const r = await fetch(SELECTORS_URL + `selectors.${n}`, { signal: AbortSignal.timeout(10000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return Buffer.from(await r.arrayBuffer());
+    };
+    const [data, sig] = await Promise.all([get('json'), get('sig')]);
+    if (applySignedSelectors(data, sig.toString())) {
+      fs.writeFileSync(file('json'), data);
+      fs.writeFileSync(file('sig'), sig);
+    }
+  } catch {} // not published yet, or offline
+}
+
 function login(p) {
   const w = new BrowserWindow({
     width: 1100, height: 850, title: 'Log in, then close this window',
@@ -203,4 +311,4 @@ function login(p) {
   w.on('closed', () => { worker?.destroy(); worker = null; });
 }
 
-module.exports = { PROVIDERS, TIMING, chatSession, send, sendFresh, cancel, warmup, login };
+module.exports = { PROVIDERS, TIMING, chatSession, send, sendFresh, cancel, warmup, login, applySignedSelectors, updateSelectors };
