@@ -50,7 +50,7 @@ function mockServer({ delayStart = 0, rejectStatus = 0 } = {}) {
     await new Promise((r) => wss.on('listening', r));
     const lines = [], errors = [];
     const partials = [];
-    const s = createStream({ apiKey: 'k123', url: url(), language: 'yue-HK', operatingPoint: 'enhanced', onTranscript: (t) => lines.push(t), onPartial: (t) => partials.push(t), onError: (e) => errors.push(e) });
+    const s = createStream({ apiKey: 'k123', url: url(), language: 'yue-HK', operatingPoint: 'enhanced', keyterms: ['Postgres'], onTranscript: (t) => lines.push(t), onPartial: (t) => partials.push(t), onError: (e) => errors.push(e) });
 
     s.push(new Float32Array([0.1, 0.2]));
     s.push(new Float32Array([0.3]));
@@ -59,7 +59,7 @@ function mockServer({ delayStart = 0, rejectStatus = 0 } = {}) {
     assert.deepStrictEqual(got.json[0], {
       message: 'StartRecognition',
       audio_format: { type: 'raw', encoding: 'pcm_f32le', sample_rate: 16000 },
-      transcription_config: { language: 'yue', model: 'enhanced', max_delay: 1.5, enable_partials: true },
+      transcription_config: { language: 'yue', model: 'enhanced', max_delay: 1.5, enable_partials: true, additional_vocab: [{ content: 'Postgres' }] },
     });
     await sleep(100);
     assert.strictEqual(got.audio.length, 0, 'no audio before RecognitionStarted');

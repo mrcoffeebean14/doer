@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use wasapi::{initialize_mta, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
+use wasapi::{initialize_mta, DeviceEnumerator, Direction, Role, SampleType, StreamMode, WaveFormat};
 
 type Res<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -34,12 +34,13 @@ enum Frame {
 // Unread audio is dropped past this (60 s), so a stalled reader can't grow memory forever.
 const MAX_BUFFER: usize = RATE as usize * 60;
 
-pub fn list_input_devices() -> Res<Vec<crate::InputDevice>> {
+/// Mics (Capture) or speakers/headsets (Render).
+pub fn list_devices(direction: Direction) -> Res<Vec<crate::InputDevice>> {
     let _ = initialize_mta();
     let e = DeviceEnumerator::new()?;
-    let default = e.get_default_device(Direction::Capture).and_then(|d| d.get_id()).ok();
+    let default = e.get_default_device(direction).and_then(|d| d.get_id()).ok();
     let mut out = vec![];
-    for d in &e.get_device_collection(Direction::Capture)? {
+    for d in &e.get_device_collection(direction)? {
         let d = d?;
         let id = d.get_id()?;
         out.push(crate::InputDevice { is_default: Some(&id) == default.as_ref(), name: d.get_friendlyname()?, id });
@@ -47,7 +48,10 @@ pub fn list_input_devices() -> Res<Vec<crate::InputDevice>> {
     Ok(out)
 }
 
-pub fn start(mic_id: Option<String>, echo_cancel: bool) {
+/// `output_id`: the playback device to record ("communications" = Windows' default communications
+/// device, None = the default device). `raw_aligned`: `them` becomes the speaker reference exactly as
+/// the echo canceller pairs it with each mic frame (for recording clips to replay offline).
+pub fn start(mic_id: Option<String>, output_id: Option<String>, echo_cancel: bool, raw_aligned: bool) {
     stop();
     *OUT.lock().unwrap() = Some(Out::default());
     let stop = Arc::new(AtomicBool::new(false));
@@ -62,9 +66,9 @@ pub fn start(mic_id: Option<String>, echo_cancel: bool) {
         }).unwrap()
     };
     let threads = vec![
-        spawn("doer-speakers", true, None),
+        spawn("doer-speakers", true, output_id),
         spawn("doer-mic", false, mic_id),
-        thread::Builder::new().name("doer-aec".into()).spawn(move || process(rx, echo_cancel)).unwrap(),
+        thread::Builder::new().name("doer-aec".into()).spawn(move || process(rx, echo_cancel, raw_aligned)).unwrap(),
     ];
     *RUNNING.lock().unwrap() = Some(Running { stop, threads });
 }
@@ -91,14 +95,16 @@ fn fail(msg: String) {
     }
 }
 
-fn record(loopback: bool, mic_id: Option<String>, stop: &AtomicBool, tx: &mpsc::Sender<Frame>) -> Res<()> {
+fn record(loopback: bool, id: Option<String>, stop: &AtomicBool, tx: &mpsc::Sender<Frame>) -> Res<()> {
     let _ = initialize_mta();
     let e = DeviceEnumerator::new()?;
-    let device = match (&mic_id, loopback) {
-        (_, true) => e.get_default_device(Direction::Render)?,
-        // A saved mic that's gone (unplugged, or an id from an older version) falls back to the default.
-        (Some(id), false) => e.get_device(id).or_else(|_| e.get_default_device(Direction::Capture))?,
-        (None, false) => e.get_default_device(Direction::Capture)?,
+    let dir = if loopback { Direction::Render } else { Direction::Capture };
+    let device = match id.as_deref() {
+        // Calls (Teams…) often play through the default communications device, not the default one.
+        Some("communications") => e.get_default_device_for_role(dir, Role::Communications).or_else(|_| e.get_default_device(dir))?,
+        // A saved device that's gone (unplugged, or an id from an older version) falls back to the default.
+        Some(id) => e.get_device(id).or_else(|_| e.get_default_device(dir))?,
+        None => e.get_default_device(dir)?,
     };
     let mut client = device.get_iaudioclient()?;
     // autoconvert: Windows hands us 16 kHz mono float whatever the device runs at.
@@ -133,7 +139,7 @@ fn record(loopback: bool, mic_id: Option<String>, stop: &AtomicBool, tx: &mpsc::
     Ok(())
 }
 
-fn process(rx: mpsc::Receiver<Frame>, echo_cancel: bool) {
+fn process(rx: mpsc::Receiver<Frame>, echo_cancel: bool, raw_aligned: bool) {
     let mut aec = echo_cancel.then(Aec::new);
     // Loopback delivers nothing while the speakers are silent, so speaker frames are paired with mic
     // frames here, one each, with silence standing in when none arrived. AEC3 finds the fixed delay.
@@ -144,22 +150,30 @@ fn process(rx: mpsc::Receiver<Frame>, echo_cancel: bool) {
         let Some(out) = out.as_mut() else { return };
         match frame {
             Frame::Speaker(f) => {
-                out.them.extend_from_slice(&f);
-                if aec.is_some() {
+                if !raw_aligned {
+                    out.them.extend_from_slice(&f);
+                }
+                if aec.is_some() || raw_aligned {
                     pending.push_back(f);
                     if pending.len() > 20 {
                         pending.pop_front(); // more than 200 ms ahead of the mic: drift, drop
                     }
                 }
             }
-            Frame::Mic(f) => match aec.as_mut() {
-                Some(a) => {
-                    a.render(pending.front().unwrap_or(&silence));
-                    pending.pop_front();
-                    out.me.extend(a.capture(&f));
+            Frame::Mic(f) => {
+                let reference = pending.pop_front();
+                let reference = reference.as_deref().unwrap_or(&silence);
+                match aec.as_mut() {
+                    Some(a) => {
+                        a.render(reference);
+                        out.me.extend(a.capture(&f));
+                    }
+                    None => out.me.extend_from_slice(&f),
                 }
-                None => out.me.extend_from_slice(&f),
-            },
+                if raw_aligned {
+                    out.them.extend_from_slice(reference);
+                }
+            }
         }
         for buf in [&mut out.me, &mut out.them] {
             if buf.len() > MAX_BUFFER {

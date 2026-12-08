@@ -22,10 +22,11 @@ const HTTP_REASONS = {
   429: 'rate or concurrency limit reached',
 };
 
-// Doer's language codes → Deepgram's (nova-3 has every language Doer offers).
+// Doer's language codes → Deepgram's (nova-3 has every language Doer offers). Regional English (en-IN,
+// en-GB…) is kept as is, for comparing it with en-US / en in tools/stt-eval.js.
 const languageCode = (lang) => {
   const s = String(lang);
-  if (s === 'en-US' || s === 'zh-CN') return s;
+  if (s === 'en' || /^en-/.test(s) || s === 'zh-CN') return s;
   if (s === 'yue-HK') return 'zh-HK'; // Cantonese
   return s.split('-')[0].toLowerCase();
 };
@@ -41,7 +42,7 @@ function toLinear16(chunk) {
 }
 
 function createStream({
-  apiKey, model = 'nova-3', language = 'en-US', url = ENDPOINT.url, keepAliveMs = KEEPALIVE_MS,
+  apiKey, model = 'nova-3', language = 'en-US', url = ENDPOINT.url, keepAliveMs = KEEPALIVE_MS, keyterms = [],
   onTranscript, onPartial = () => {}, onError = () => {}, onStatus = () => {},
 }) {
   let ws = null, open = false, keepAlive = null, lastSent = 0, drops = 0;
@@ -84,6 +85,7 @@ function createStream({
       model, language: languageCode(language), encoding: 'linear16', sample_rate: String(RATE), channels: '1',
       smart_format: 'true', punctuate: 'true', interim_results: 'true',
     });
+    for (const k of keyterms) q.append('keyterm', k); // names / jargon to listen for (nova-3)
     ws = new WebSocket(`${url}?${q}`, { headers: { Authorization: `Token ${apiKey}` } });
     ws.on('unexpected-response', (_req, res) => {
       const detail = res.headers['dg-error'];

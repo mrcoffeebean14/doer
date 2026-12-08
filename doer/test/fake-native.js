@@ -9,7 +9,9 @@ const loop = Float32Array.from({ length: pcm.length / 2 }, (_, i) => pcm.readInt
 let pos = null, last = 0;
 const fakeNative = {
   listInputDevices: () => [{ id: 'fake', name: 'speech.wav', isDefault: true }],
-  startCapture: () => { pos = 0; last = Date.now(); },
+  listOutputDevices: () => [{ id: 'fake-out', name: 'Fake speakers', isDefault: true }],
+  startOptions: null,
+  startCapture: (o) => { fakeNative.startOptions = o; pos = 0; last = Date.now(); },
   stopCapture: () => { pos = null; },
   read: () => {
     if (pos === null) return { me: new Float32Array(0), them: new Float32Array(0) };

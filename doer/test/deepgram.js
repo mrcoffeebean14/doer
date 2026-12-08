@@ -9,7 +9,7 @@ const until = async (cond, what, ms = 3000) => {
 };
 
 (async () => {
-  assert.deepStrictEqual(['en-US', 'yue-HK', 'zh-CN', 'bn-BD', 'pt-PT', 'ar'].map(languageCode), ['en-US', 'zh-HK', 'zh-CN', 'bn', 'pt', 'ar']);
+  assert.deepStrictEqual(['en-US', 'en-IN', 'en', 'yue-HK', 'zh-CN', 'bn-BD', 'pt-PT', 'ar'].map(languageCode), ['en-US', 'en-IN', 'en', 'zh-HK', 'zh-CN', 'bn', 'pt', 'ar']);
   assert.deepStrictEqual([...new Int16Array(toLinear16(new Float32Array([0, 1, -1, 0.5, 2, -3])).buffer.slice(0))].slice(0, 6), [0, 32767, -32767, 16384, 32767, -32767]);
 
   // 1. Handshake, buffering until open, linear16 frames, lines, KeepAlive in silence, Finalize, CloseStream.
@@ -18,12 +18,14 @@ const until = async (cond, what, ms = 3000) => {
     await mock.ready;
     const lines = [], errors = [];
     const partials = [];
-    const s = createStream({ apiKey: 'dg123', url: mock.url(), language: 'yue-HK', keepAliveMs: 200, onTranscript: (t) => lines.push(t), onPartial: (t) => partials.push(t), onError: (e) => errors.push(e) });
+    const s = createStream({ apiKey: 'dg123', url: mock.url(), language: 'yue-HK', keyterms: ['Postgres', 'HashMap'], keepAliveMs: 200, onTranscript: (t) => lines.push(t), onPartial: (t) => partials.push(t), onError: (e) => errors.push(e) });
     s.push(new Float32Array([0.5, -0.5]));
     s.push(new Float32Array([1]));
     await until(() => mock.conns[0]?.frames.length === 2, 'buffered audio');
     const c = mock.conns[0];
     assert.strictEqual(c.auth, 'Token dg123');
+    assert.deepStrictEqual(c.url.searchParams.getAll('keyterm'), ['Postgres', 'HashMap'], 'word hints sent as keyterm');
+    c.url.searchParams.delete('keyterm');
     const q = Object.fromEntries(c.url.searchParams);
     assert.deepStrictEqual(q, { model: 'nova-3', language: 'zh-HK', encoding: 'linear16', sample_rate: '16000', channels: '1', smart_format: 'true', punctuate: 'true', interim_results: 'true' });
     assert.deepStrictEqual([...new Int16Array(c.frames[0].buffer.slice(c.frames[0].byteOffset, c.frames[0].byteOffset + 4))], [16384, -16383], 'audio sent as linear16');

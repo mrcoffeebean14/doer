@@ -62,6 +62,9 @@ const PERSISTED = {
   // 'on-demand': a screenshot goes out only with the 📷 button / askWithScreen shortcut. 'always': with every question.
   screenshotMode: 'on-demand', smartMode: false, shortcuts: DEFAULT_SHORTCUTS, theme: 'system', openAtLogin: false,
   transcriptionLanguage: 'en-US', transcriptionQuality: 'standard', outputLanguage: 'en-US', micDeviceId: 'default',
+  // The playback device recorded as "them": 'default', 'communications' (where Teams and other call apps
+  // often play), or a device id.
+  outputDeviceId: 'default',
   micProcessing: true, // echo cancellation: removes what the speakers play from the mic (native AEC3)
   detectMeetings: true, // offer to start listening when Zoom / Teams / Meet starts using the mic
   // Transcription: the primary cloud provider, with the other one as the automatic fallback.
@@ -323,6 +326,7 @@ function bumpActivity() {
 function startSession() {
   if (state.session || !loaded) return;
   messages = [];
+  lastModeKey = null;
   emitMessages();
   patch({
     session: {
@@ -425,18 +429,24 @@ function syncAudio({ restart = false } = {}) {
     patch({ audioError: null });
   }
   if (!want || audioTimer) return;
-  native.startCapture({ micId: state.micDeviceId, echoCancel: state.micProcessing });
-  audioTimer = setInterval(() => {
-    const { me, them, error } = native.read();
-    if (error && error !== state.audioError) patch({ audioError: error });
-    if (me.length) { listening?.push('me', me); micTest?.push('me', me); }
-    if (them.length) listening?.push('them', them);
-  }, 100);
+  native.startCapture({ micId: state.micDeviceId, outputId: state.outputDeviceId, echoCancel: state.micProcessing });
+  audioTimer = setInterval(drainAudio, 100);
+}
+
+// Hands the audio recorded since the last read to the session and the mic test.
+function drainAudio() {
+  if (!audioTimer) return;
+  const { me, them, error } = native.read();
+  if (error && error !== state.audioError) patch({ audioError: error });
+  if (me.length) { listening?.push('me', me); micTest?.push('me', me); }
+  if (them.length) listening?.push('them', them);
 }
 
 // When you ask, end the sentence being spoken right now and wait for its words, so the
 // question includes the latest words (the original uploads that unfinished audio for the same reason).
+// The last <100 ms still in the native buffer goes in first.
 async function catchUpAudio() {
+  drainAudio();
   await listening?.flush();
 }
 
@@ -488,8 +498,7 @@ function buildMessage(text, since, withScreen) {
   const lines = (state.session?.transcript ?? []).filter((l) => l.createdAt > since);
   const mode = state.modes.find((m) => m.id === state.activeModeId);
   const modeKey = mode ? `${mode.id}:${mode.updatedAt}` : 'general';
-  const sendMode = mode && modeKey !== lastModeKey;
-  lastModeKey = modeKey;
+  const sendMode = mode && modeKey !== lastModeKey; // lastModeKey is set once a send succeeds
   const files = sendMode && (mode.files ?? []).map((f) => `<file name="${f.name}">\n${f.text}\n</file>`).join('\n');
   const body = [
     sendMode && mode.prompt && `<instructions>\n${mode.prompt}\n</instructions>`,
@@ -500,7 +509,7 @@ function buildMessage(text, since, withScreen) {
     lines.length && `<audio_transcript>\n${lines.map((l) => `- ${l.role === 'me' ? 'Me' : 'Them'}: ${l.text}`).join('\n')}\n</audio_transcript>`,
     text,
   ].filter(Boolean).join('\n\n');
-  return { body, upTo: lines.at(-1)?.createdAt ?? since };
+  return { body, upTo: lines.at(-1)?.createdAt ?? since, modeKey };
 }
 
 async function ask({ text, display, withScreen = false }) {
@@ -520,12 +529,13 @@ async function ask({ text, display, withScreen = false }) {
     const image = withScreen ? await screenshot() : null; // the screen as it is when you ask
     if (image) { user.screenshot = image.resize({ width: 480 }).toDataURL(); emitMessages(); }
     await catchUpAudio();
-    const { body, upTo } = buildMessage(text, since, withScreen);
+    const { body, upTo, modeKey } = buildMessage(text, since, withScreen);
     user.transcriptUpTo = upTo;
     const r = await bridge.send({
       provider: bridge.PROVIDERS[state.provider], chatId: state.chatId, text: body, image,
       onUpdate: (u) => { Object.assign(reply, u); send(chat, 'chat-update', reply); },
     });
+    lastModeKey = modeKey; // only now: a failed send must send the mode's instructions again next time
     Object.assign(reply, r, { status: 'complete' });
   } catch (e) {
     Object.assign(reply, { status: e.cancelled ? 'complete' : 'error', error: e.message });
@@ -541,6 +551,7 @@ function clearChat() {
   if (running) bridge.cancel();
   pending = null;
   messages = [];
+  lastModeKey = null;
   emitMessages();
   send(chat, 'chat-clear-input');
   patch({ chatWindowIsExpanded: false });
@@ -575,7 +586,8 @@ ipcMain.handle('patch-state', (_e, p) => {
   const clean = Object.fromEntries(Object.entries(p).filter(([k]) => PATCHABLE.has(k)));
   if ('chatId' in clean) clean.chatId = String(clean.chatId).trim().split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
   if (clean.showSessionInactivityModal === false) bumpActivity();
-  const audioChanged = ['micDeviceId', 'micProcessing'].some((k) => k in clean && clean[k] !== state[k]);
+  const audioChanged = ['micDeviceId', 'outputDeviceId', 'micProcessing'].some((k) => k in clean && clean[k] !== state[k]);
+  if (['chatId', 'provider'].some((k) => k in clean && clean[k] !== state[k])) lastModeKey = null; // a new chat hasn't seen the mode
   const keysChanged = KEYS.some((k) => k in clean && clean[k] !== state[k]);
   patch(clean);
   if (audioChanged) syncAudio({ restart: true });
@@ -591,6 +603,7 @@ ipcMain.on('chat-retry', () => {
   messages = messages.slice(0, i);
   ask({ text, display, withScreen });
 });
+ipcMain.on('clear-chat', () => clearChat());
 ipcMain.on('chat-dismiss-error', () => {
   messages = messages.filter((m) => m.status !== 'error');
   emitMessages();
@@ -606,6 +619,7 @@ ipcMain.on('open-dashboard', (_e, page) => {
 ipcMain.on('start-session', startSession);
 ipcMain.on('end-session', endSession);
 ipcMain.handle('list-mics', () => native.listInputDevices());
+ipcMain.handle('list-output-devices', () => native.listOutputDevices());
 
 // Audio settings → Test Microphone: the same recording, speech detection and cloud transcription a session uses.
 let micTest = null;

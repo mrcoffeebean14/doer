@@ -29,6 +29,7 @@ In Audio Settings, choose the primary provider (Deepgram or Speechmatics) and ad
 - **No provider left:** without any working provider the session still runs (asking about the screen works) but has no transcript.
 - **Brief drops:** short disconnects reconnect on their own.
 - **Models:** Deepgram uses Nova-3. Speechmatics uses Standard or Enhanced, following the accuracy setting.
+- **Other person missing?** Set Audio Settings → Speaker / Output Source to the device your call app plays through. Teams and other call apps often use Windows' default communications device.
 - **Connections:** a session uses two connections (you + them), which is Speechmatics' free-plan limit, so Test Microphone can't transcribe while a session runs.
 - **Model download:** the VAD model (about 2 MB) is downloaded on first use.
 

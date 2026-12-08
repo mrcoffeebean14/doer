@@ -66,6 +66,27 @@ app.whenReady().then(async () => {
     users = (await js(`doer.invoke('get-messages')`)).filter((m) => m.role === 'user');
     assert.match(users.at(-1).screenshot, /^data:image\/png;base64,/, 'screenshot thumbnail kept for the "Viewed screen" pill');
 
+    // A send that fails after the message was built must not count the mode as delivered: the next ask
+    // (here, the retry) sends its instructions again. A different chat hasn't seen them either.
+    await js(`doer.patch({ modes: [{ id: 'm1', name: 'Interview', prompt: 'BE BRIEF', files: [], sections: [], updatedAt: 2 }] })`);
+    const realSend = bridge.send;
+    bridge.send = () => Promise.reject(new Error('site down'));
+    const failed = await askAndWait('fails');
+    bridge.send = realSend;
+    assert.strictEqual(failed.status, 'error');
+    await js(`doer.send('chat-retry')`);
+    for (let r; !(r = (await js(`doer.invoke('get-messages')`)).at(-1)) || r.id === failed.id || r.role !== 'assistant' || r.status === 'running';) await sleep(200);
+    const retried = (await js(`doer.invoke('get-messages')`)).at(-1);
+    assert(retried.text.includes('BE BRIEF'), `retry after a failed send must resend the mode: ${retried.text}`);
+    await js(`doer.patch({ chatId: 'other' })`);
+    const other = await askAndWait('new chat');
+    assert(other.text.includes('BE BRIEF'), `a new chat must get the mode: ${other.text}`);
+    const again = await askAndWait('same chat');
+    assert(!again.text.includes('BE BRIEF'), `the mode is sent once per chat: ${again.text}`);
+    await js(`doer.send('clear-chat')`);
+    const cleared = await askAndWait('after clear');
+    assert(cleared.text.includes('BE BRIEF'), `Clear starts over, so the mode is sent again: ${cleared.text}`);
+
     await js(`doer.patch({ chatId: '' })`);
     const c = await askAndWait('third');
     assert.strictEqual(c.status, 'error');

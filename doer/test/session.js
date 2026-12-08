@@ -7,7 +7,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const bridge = require('../chat-bridge');
 
-require('./fake-native'); // the "mic" plays speech.wav
+const fakeNative = require('./fake-native'); // the "mic" plays speech.wav
 const mocks = require('./mocks').installMocks();
 app.setPath('userData', path.join(app.getPath('temp'), `doer-test-${process.pid}`)); // don't touch real settings
 bridge.PROVIDERS.chatgpt = { ...bridge.PROVIDERS.chatgpt, url: (id) => `${pathToFileURL(path.join(__dirname, 'fake-chat.html'))}#${id}` };
@@ -64,6 +64,13 @@ app.whenReady().then(async () => {
   if (!partialsSeen.some((p) => p.role === 'me' && p.text) || !partialsSeen.some((p) => p.role === 'me' && !p.text)) {
     return fail(`words in progress should be shown, then cleared: ${JSON.stringify(partialsSeen.slice(0, 5))}`);
   }
+
+  // The speaker device picker: listed, saved, and recording restarts on it.
+  const outs = await dash.webContents.executeJavaScript(`doer.invoke('list-output-devices')`);
+  if (outs[0]?.id !== 'fake-out') return fail(`output devices not listed: ${JSON.stringify(outs)}`);
+  if (fakeNative.startOptions?.outputId !== 'default') return fail(`capture should start on the default output: ${JSON.stringify(fakeNative.startOptions)}`);
+  await dash.webContents.executeJavaScript(`doer.patch({ outputDeviceId: 'communications' })`);
+  if (fakeNative.startOptions.outputId !== 'communications' || (await state()).outputDeviceId !== 'communications') return fail('choosing an output device should restart capture on it');
 
   // 3. Layout + saving.
   const c = control.getBounds(), b = chat.getBounds();

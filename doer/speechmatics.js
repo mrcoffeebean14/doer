@@ -37,7 +37,7 @@ const languageCode = (lang) => {
 };
 
 function createStream({
-  apiKey, region = 'global', url = REGIONS[region] ?? REGIONS.global, language = 'en-US', operatingPoint = 'standard', maxDelay = 1.5,
+  apiKey, region = 'global', url = REGIONS[region] ?? REGIONS.global, language = 'en-US', operatingPoint = 'standard', maxDelay = 1.5, keyterms = [],
   onTranscript, onPartial = () => {}, onError = () => {}, onStatus = () => {},
 }) {
   let ws = null, started = false, lastError = null, ping = null, drops = 0;
@@ -87,6 +87,7 @@ function createStream({
           model: operatingPoint === 'enhanced' ? 'enhanced' : 'standard',
           max_delay: maxDelay,
           enable_partials: true,
+          ...(keyterms.length && { additional_vocab: keyterms.map((content) => ({ content })) }), // names / jargon
         },
       }));
       ping = setInterval(() => ws?.ping(), PING_MS);

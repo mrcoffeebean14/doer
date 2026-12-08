@@ -1,14 +1,24 @@
 // Transcription accuracy check against the real Deepgram / Speechmatics services. Uses the keys in the
 // environment (DEEPGRAM_API_KEY, SPEECHMATICS_API_KEY), e.g. from the repo's .env:
 //
-//   node --env-file=../.env tools/stt-eval.js record [out.wav]   read the paragraph aloud; Enter to stop
-//   node --env-file=../.env tools/stt-eval.js eval <file.wav> [1,3]  word error rate and speed, per variant
-//                                                                (optionally only the variants listed)
+//   node --env-file=../.env tools/stt-eval.js record [out.wav] [--raw]   read the paragraph aloud; Enter to stop
+//   node --env-file=../.env tools/stt-eval.js eval <file.wav> [1,3] [options]  word error rate and speed, per
+//                                                                variant (optionally only the variants listed)
 //
-// `record` captures exactly what a session hears (Doer's mic and echo-cancellation settings, native capture).
+// `record` captures exactly what a session hears (Doer's mic, speaker device and echo-cancellation settings).
+// With --raw it saves the mic with no echo cancellation (out.wav) plus the speaker audio exactly as the echo
+// canceller pairs it with the mic (out.them.wav), so `eval --aec` can replay the same clip with any setting.
 // `eval` plays the recording in real time through each way of transcribing it, and compares the text with the
-// paragraph. It costs about 1 minute of audio per variant (6 variants), split between the two accounts.
+// paragraph (or --ref). It costs about 1 minute of audio per variant (6 variants), split between the accounts.
+//
+// eval options:
+//   --aec                 run echo cancellation on a --raw clip first (as a live session does: the baseline)
+//   --post-filter         ...with AEC3's residual-echo post filter        --gain-control  ...with gain control
+//                         (either one implies --aec)
+//   --lang <code>         en-US (default), en, en-IN…                     --quality standard|enhanced (Speechmatics)
+//   --keyterms <a,b>      names / jargon hints                            --ref <file.txt>  the correct text
 const fs = require('fs');
+const { parseArgs } = require('util');
 const path = require('path');
 const deepgram = require('../deepgram');
 const speechmatics = require('../speechmatics');
@@ -43,23 +53,35 @@ function readWav(file) { // 16 kHz mono 16-bit, as written above (and test/speec
 const dbfs = (x) => (20 * Math.log10(Math.max(x, 1e-9))).toFixed(1);
 
 // ---------------------------------------------------------------- record
-async function record(out = 'me.wav') {
+const themFile = (file) => file.replace(/\.wav$/i, '') + '.them.wav';
+const join = (chunks) => { const a = new Float32Array(chunks.reduce((n, c) => n + c.length, 0)); let i = 0; for (const c of chunks) { a.set(c, i); i += c.length; } return a; };
+
+async function record(out = 'me.wav', raw = false) {
   const native = require('../native/doer-native.node');
   let settings = {};
   try { settings = JSON.parse(fs.readFileSync(path.join(process.env.APPDATA, 'doer', 'state.json'), 'utf8')); } catch {}
-  const mic = settings.micDeviceId && settings.micDeviceId !== 'default' ? settings.micDeviceId : null;
-  console.log(`\nRead this aloud at your normal meeting pace, then press Enter:\n\n${PARAGRAPH}\n`);
-  native.startCapture({ micId: mic, echoCancel: settings.micProcessing ?? true });
-  const chunks = [];
-  const timer = setInterval(() => { const { me, error } = native.read(); if (error) console.error(error); if (me.length) chunks.push(me); }, 100);
-  await new Promise((r) => { process.stdin.once('data', r); setTimeout(r, 120000); });
+  console.log(`\nRead this aloud at your normal meeting pace, then press Enter (on a real call, just press Enter when done):\n\n${PARAGRAPH}\n`);
+  native.startCapture({
+    micId: settings.micDeviceId, outputId: settings.outputDeviceId,
+    echoCancel: raw ? false : settings.micProcessing ?? true, rawAligned: raw,
+  });
+  const me = [], them = [];
+  const take = () => { const r = native.read(); if (r.error) console.error(r.error); me.push(r.me); them.push(r.them); };
+  const timer = setInterval(take, 100);
+  await new Promise((r) => { process.stdin.once('data', r); setTimeout(r, raw ? 600000 : 120000); });
   clearInterval(timer);
-  chunks.push(native.read().me);
+  take();
   native.stopCapture();
-  const audio = Float32Array.from(chunks.flatMap((c) => [...c]));
+  const audio = join(me);
   writeWav(out, audio);
-  console.log(`saved ${out}: ${(audio.length / RATE).toFixed(1)} s`);
+  console.log(`saved ${out}: ${(audio.length / RATE).toFixed(1)} s${raw ? ' (raw: no echo cancellation)' : ''}`);
   levels(audio);
+  if (raw) {
+    const ref = join(them);
+    writeWav(themFile(out), ref);
+    console.log(`saved ${themFile(out)} (speaker audio, aligned to the mic)`);
+    levels(ref);
+  }
   process.exit(0);
 }
 
@@ -92,9 +114,12 @@ function wer(ref, hyp) {
 
 // ---------------------------------------------------------------- variants
 const keys = { deepgram: process.env.DEEPGRAM_API_KEY, speechmatics: process.env.SPEECHMATICS_API_KEY };
+const opt = { lang: 'en-US', quality: 'standard', keyterms: [] }; // set from the command line
 const streams = {
-  deepgram: (o) => deepgram.createStream({ ...o, apiKey: keys.deepgram, model: 'nova-3', language: 'en-US' }),
-  speechmatics: (o, maxDelay) => speechmatics.createStream({ ...o, apiKey: keys.speechmatics, language: 'en-US', operatingPoint: 'enhanced', maxDelay }),
+  deepgram: (o) => deepgram.createStream({ ...o, apiKey: keys.deepgram, model: 'nova-3', language: opt.lang, keyterms: opt.keyterms }),
+  speechmatics: (o, maxDelay) => speechmatics.createStream({
+    ...o, apiKey: keys.speechmatics, language: opt.lang, operatingPoint: opt.quality, maxDelay, keyterms: opt.keyterms,
+  }),
 };
 
 // Plays the audio in real time (100 ms chunks, as the app reads it) through `run`, timing what comes back.
@@ -129,7 +154,9 @@ const batch = () => async (out) => {
   const transcribe = async (audio) => {
     const tmp = path.join(require('os').tmpdir(), `doer-eval-${process.pid}-${jobs.length}.wav`);
     writeWav(tmp, audio);
-    const res = await fetch('https://api.deepgram.com/v1/listen?model=nova-3&language=en-US&smart_format=true&punctuate=true', {
+    const q = new URLSearchParams({ model: 'nova-3', language: deepgram.languageCode(opt.lang), smart_format: 'true', punctuate: 'true' });
+    for (const k of opt.keyterms) q.append('keyterm', k);
+    const res = await fetch(`https://api.deepgram.com/v1/listen?${q}`, {
       method: 'POST', headers: { Authorization: `Token ${keys.deepgram}`, 'Content-Type': 'audio/wav' }, body: fs.readFileSync(tmp),
     });
     fs.rmSync(tmp, { force: true });
@@ -150,24 +177,43 @@ const VARIANTS = [
   ['6. Deepgram, whole utterances (Cluely-style)', batch()],
 ];
 
-async function evaluate(file, only) {
-  const audio = readWav(file);
-  console.log(`${file}: ${(audio.length / RATE).toFixed(1)} s`);
+async function evaluate(file, only, flags) {
+  let audio = readWav(file);
+  const reference = flags.ref ? fs.readFileSync(flags.ref, 'utf8').replace(/\s+/g, ' ').trim() : PARAGRAPH;
+  console.log(`${file}: ${(audio.length / RATE).toFixed(1)} s, language ${opt.lang}, Speechmatics ${opt.quality}${opt.keyterms.length ? `, keyterms ${opt.keyterms.join(', ')}` : ''}`);
   levels(audio);
+  if (flags.aec || flags['post-filter'] || flags['gain-control']) {
+    if (!fs.existsSync(themFile(file))) { console.error(`--aec needs ${themFile(file)} (record with --raw)`); process.exit(1); }
+    const native = require('../native/doer-native.node');
+    audio = native.processAec(audio, readWav(themFile(file)), { postFilter: !!flags['post-filter'], gainControl: !!flags['gain-control'] });
+    console.log(`echo cancellation: post filter ${flags['post-filter'] ? 'on' : 'off'}, gain control ${flags['gain-control'] ? 'on' : 'off'}`);
+    levels(audio);
+  } else if (fs.existsSync(themFile(file))) {
+    console.warn('note: a --raw clip without --aec is scored with no echo cancellation; add --aec for what a session hears');
+  }
   await vad.loadVad(MODELS_DIR);
   const rows = [];
   for (const [name, run] of VARIANTS.filter((_, i) => !only || only.split(',').includes(String(i + 1)))) {
     const r = await measure(audio, run);
     const text = r.lines.join(' ');
-    rows.push({ name, wer: wer(PARAGRAPH, text), ...r, text });
-    console.log(`\n${name}\n  WER ${(wer(PARAGRAPH, text) * 100).toFixed(1)}%  first words ${r.firstPartial ?? '-'} ms (partial) / ${r.firstLine ?? '-'} ms (line)  last words ${r.tail} ms after the audio ended  lines ${r.lines.length}\n  ${text}`);
+    rows.push({ name, wer: wer(reference, text), ...r, text });
+    console.log(`\n${name}\n  WER ${(wer(reference, text) * 100).toFixed(1)}%  first words ${r.firstPartial ?? '-'} ms (partial) / ${r.firstLine ?? '-'} ms (line)  last words ${r.tail} ms after the audio ended  lines ${r.lines.length}\n  ${text}`);
   }
   console.log('\nSummary (lower WER is better):');
   for (const r of rows) console.log(`  ${(r.wer * 100).toFixed(1).padStart(5)}%  ${r.name}`);
   process.exit(0);
 }
 
-const [cmd, arg, only] = process.argv.slice(2);
-if (cmd === 'record') record(arg);
-else if (cmd === 'eval' && arg) evaluate(arg, only);
-else { console.log('usage: stt-eval.js record [out.wav] | eval <file.wav>'); process.exit(1); }
+const { values: flags, positionals: [cmd, arg, only] } = parseArgs({
+  allowPositionals: true,
+  options: {
+    raw: { type: 'boolean' }, aec: { type: 'boolean' }, 'post-filter': { type: 'boolean' }, 'gain-control': { type: 'boolean' },
+    lang: { type: 'string' }, quality: { type: 'string' }, keyterms: { type: 'string' }, ref: { type: 'string' },
+  },
+});
+if (flags.lang) opt.lang = flags.lang;
+if (flags.quality) opt.quality = flags.quality === 'enhanced' || flags.quality === 'high' ? 'enhanced' : 'standard';
+if (flags.keyterms) opt.keyterms = flags.keyterms.split(',').map((k) => k.trim()).filter(Boolean);
+if (cmd === 'record') record(arg, flags.raw);
+else if (cmd === 'eval' && arg) evaluate(arg, only, flags);
+else { console.log('usage: stt-eval.js record [out.wav] [--raw] | eval <file.wav> [1,3] [options] (see the top of this file)'); process.exit(1); }

@@ -6,7 +6,7 @@
   "scripts": {
     "start": "npm run build:native && electron .",
     "build:native": "cargo build --release --manifest-path native/Cargo.toml && node -e \"require('fs').copyFileSync('native/target/release/doer_native.dll','native/doer-native.node')\"",
-    "test": "cargo test --release --manifest-path native/Cargo.toml && node test/speechmatics.js && node test/deepgram.js && node test/stt-router.js && electron test/run.js && electron test/vad.js && electron test/session.js && electron test/session-cloud.js && electron test/ask.js",
+    "test": "cargo test --release --manifest-path native/Cargo.toml && node test/speechmatics.js && node test/deepgram.js && node test/stt-router.js && node test/stt-robustness.js && electron test/run.js && electron test/vad.js && electron test/session.js && electron test/session-cloud.js && electron test/ask.js",
     "dist": "npm run build:native && electron-builder --win nsis --publish never",
     "release": "npm run build:native && electron-builder --win nsis --publish always"
   },

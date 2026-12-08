@@ -19,19 +19,54 @@ pub struct InputDevice {
 
 #[napi]
 pub fn list_input_devices() -> Result<Vec<InputDevice>> {
-    capture::list_input_devices().map_err(err)
+    capture::list_devices(wasapi::Direction::Capture).map_err(err)
+}
+
+#[napi]
+pub fn list_output_devices() -> Result<Vec<InputDevice>> {
+    capture::list_devices(wasapi::Direction::Render).map_err(err)
 }
 
 #[napi(object)]
 pub struct CaptureOptions {
     pub mic_id: Option<String>,
+    /// Playback device recorded as "them": an id, "communications", or "default"/none.
+    pub output_id: Option<String>,
     pub echo_cancel: bool,
+    /// `them` = the speaker reference aligned to each mic frame (tools/stt-eval.js record --raw).
+    pub raw_aligned: Option<bool>,
 }
 
 /// Starts recording. Replaces a capture already running.
 #[napi]
 pub fn start_capture(opts: CaptureOptions) {
-    capture::start(opts.mic_id.filter(|s| !s.is_empty() && s != "default"), opts.echo_cancel);
+    let pick = |id: Option<String>| id.filter(|s| !s.is_empty() && s != "default");
+    capture::start(pick(opts.mic_id), pick(opts.output_id), opts.echo_cancel, opts.raw_aligned.unwrap_or(false));
+}
+
+#[napi(object)]
+pub struct AecOptions {
+    pub post_filter: bool,
+    pub gain_control: bool,
+}
+
+/// Offline echo cancellation of a recorded pair (16 kHz mono): `me` cleaned of `them`, frame by frame,
+/// as a live session would. For replaying the same clip with different settings.
+#[napi]
+pub fn process_aec(me: Float32Array, them: Float32Array, opts: AecOptions) -> Float32Array {
+    let mut a = Aec::with_options(opts.post_filter, opts.gain_control);
+    let mut out = Vec::with_capacity(me.len());
+    for (i, mic) in me.chunks(aec::FRAME).enumerate() {
+        let frame = |src: &[f32]| {
+            let mut f = vec![0.0; aec::FRAME];
+            let s = &src[(i * aec::FRAME).min(src.len())..((i + 1) * aec::FRAME).min(src.len())];
+            f[..s.len()].copy_from_slice(s);
+            f
+        };
+        a.render(&frame(&them));
+        out.extend_from_slice(&a.capture(&frame(&me))[..mic.len()]);
+    }
+    out.into()
 }
 
 #[napi]

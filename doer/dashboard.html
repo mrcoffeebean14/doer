@@ -347,7 +347,7 @@
   }
 
   async function audioPage() {
-    const devices = await doer.invoke('list-mics').catch(() => []);
+    const [devices, outputs] = await Promise.all([doer.invoke('list-mics').catch(() => []), doer.invoke('list-output-devices').catch(() => [])]);
     const midSession = S.session ? ' Note: cannot be changed mid-session.' : '';
     const testBtn = h('button', { class: 'btn', onClick: () => {
       if (!micTest) { micTest = true; doer.send('mic-test', true); }
@@ -358,6 +358,11 @@
       settingRow('Microphone Source', null, h('select', { value: S.micDeviceId, onChange: (e) => patch({ micDeviceId: e.target.value }) },
         h('option', { value: 'default' }, 'Default microphone'),
         devices.map((d) => h('option', { value: d.id }, d.name)))),
+      settingRow('Speaker / Output Source', 'Where the other person’s voice plays. If they’re missing from the transcript, pick the device your call app uses: Teams and others often play through the default communications device.',
+        h('select', { value: S.outputDeviceId, onChange: (e) => patch({ outputDeviceId: e.target.value }) },
+          h('option', { value: 'default' }, 'Default playback device'),
+          h('option', { value: 'communications' }, 'Default communications device'),
+          outputs.map((d) => h('option', { value: d.id }, d.name)))),
       settingRow('Echo cancellation', 'Removes what your speakers play from your mic, so the other person isn’t transcribed as you when you’re not wearing headphones. If your voice goes missing from the transcript, turn it off and wear headphones.',
         sw(S.micProcessing, () => patch({ micProcessing: !S.micProcessing }), 'Echo cancellation')),
       settingRow('Detect meetings', 'When Zoom, Teams or Google Meet starts using your mic, offer to start listening. No notification while Undetectability is on.',
