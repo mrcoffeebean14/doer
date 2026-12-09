@@ -84,6 +84,18 @@ app.whenReady().then(async () => {
   const switched = msgs.at(-1);
   if (switched.timing?.provider !== 'claude' || !/hash ?map/i.test(switched.text)) return fail(`the switched-to chat should get the earlier transcript: ${switched.text}`);
 
+  // Humanize sends no transcript (the chat rewrites its last answer); the next question still gets the lines.
+  const bodies = [];
+  bridge.send = (o) => { bodies.push(o.text); return realSend(o); };
+  for (const q of [{ display: 'Humanize', text: 'Rewrite your last answer.', rewrite: true }, { display: 'Q3', text: 'and then?' }]) {
+    const count = (await inChat(`doer.invoke('get-messages')`)).length;
+    await inChat(`doer.send('ask', ${JSON.stringify(q)})`);
+    while ((msgs = await inChat(`doer.invoke('get-messages')`)).length < count + 2 || msgs.at(-1).status === 'running') await sleep(200);
+  }
+  bridge.send = realSend;
+  if (bodies[0].includes('<audio_transcript>')) return fail(`Humanize must not send the transcript: ${bodies[0]}`);
+  if (!bodies[1].includes('<audio_transcript>')) return fail(`the question after Humanize should get the transcript: ${bodies[1]}`);
+
   // 3. Layout + saving.
   const c = control.getBounds(), b = chat.getBounds();
   if (!control.isVisible() || !chat.isVisible()) return fail('overlay windows should show during a session');

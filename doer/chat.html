@@ -117,7 +117,19 @@
     { icon: '💬', display: 'What should I say?', text: 'What should I say next? Output only the words I should say.' },
     { icon: '❓', display: 'Follow-up questions', text: 'Suggest two follow-up questions that I can ask to carry forward the conversation. Output as two bullet points.' },
     { icon: '↺', display: 'Recap', text: 'Recap the most recent thing that happened in the conversation.' },
+    // Rewrites the chat's last answer (it's in the chat already). rewrite: sent without the transcript, see main.js.
+    { icon: '✍', display: 'Humanize', rewrite: true, text: [
+      "Rewrite your last answer so it sounds natural, like I'm saying it myself in conversation.",
+      '- Keep every fact, number, name and step exactly.',
+      "- Use short, simple sentences, everyday words and contractions (I'm, it's, don't).",
+      '- No bullet points, headings, bold or other markdown, and no long dashes.',
+      "- No filler such as 'Certainly', 'Great question' or 'In conclusion'.",
+      '- If there is code, keep the code block unchanged and explain it in a sentence or two of plain words.',
+      '- Output only the rewritten answer.',
+    ].join('\n') },
   ];
+  // Something to humanize: a finished answer, and none still coming in (a new question would cancel it).
+  const canRewrite = () => !S.isChatRunning && messages.some((m) => m.role === 'assistant' && m.status === 'complete' && m.text);
   const assistPrompt = () => (S?.session ? ASSIST_IN_SESSION : ASSIST);
 
   function ask(q) { if (!hasError()) doer.send('ask', q); }
@@ -256,8 +268,8 @@
     const actions = [assistPrompt(), ...QUICK];
     $('actions').replaceChildren(...actions.flatMap((a, i) => {
       const b = el('button', null, `${a.icon ?? '✦'} ${a.display}`);
-      b.type = 'button'; b.tabIndex = -1; b.disabled = hasError();
-      b.onclick = () => ask({ display: a.display, text: a.text, withScreen: !!a.withScreen });
+      b.type = 'button'; b.tabIndex = -1; b.disabled = hasError() || (a.rewrite && !canRewrite());
+      b.onclick = () => ask({ display: a.display, text: a.text, withScreen: !!a.withScreen, rewrite: !!a.rewrite });
       return i < actions.length - 1 ? [b, el('span', null, '·')] : [b];
     }));
 

@@ -538,9 +538,10 @@ async function screenshot() {
 // What this chat hasn't seen yet: the mode (once per chat), then (only if attached) a screenshot note, the transcript
 // lines new to this chat (the newest MAX_TRANSCRIPT characters of them), and the question.
 const MAX_TRANSCRIPT = 30000;
-function buildMessage(text, key, withScreen) {
+// rewrite (Humanize): no transcript, so the chat rewrites its last answer instead of answering the conversation.
+function buildMessage(text, key, withScreen, rewrite = false) {
   const since = sentUpTo[key] ?? 0;
-  let lines = (state.session?.transcript ?? []).filter((l) => l.createdAt > since);
+  let lines = rewrite ? [] : (state.session?.transcript ?? []).filter((l) => l.createdAt > since);
   let trimmed = false;
   for (let n = lines.reduce((sum, l) => sum + l.text.length, 0); n > MAX_TRANSCRIPT && lines.length > 1; trimmed = true) n -= lines.shift().text.length;
   const mode = state.modes.find((m) => m.id === state.activeModeId);
@@ -559,16 +560,16 @@ function buildMessage(text, key, withScreen) {
   return { body, upTo: lines.at(-1)?.createdAt ?? since, modeKey };
 }
 
-async function ask({ text, display, withScreen = false }) {
+async function ask({ text, display, withScreen = false, rewrite = false }) {
   patch({ chatWindowIsExpanded: true });
-  if (running) { pending = { text, display, withScreen }; bridge.cancel(); return; } // newest question wins, like the original
+  if (running) { pending = { text, display, withScreen, rewrite }; bridge.cancel(); return; } // newest question wins, like the original
   bumpActivity();
   withScreen ||= state.screenshotMode === 'always';
   const timing = {
     askedAt: Date.now(), builtAt: null, sentAt: null, firstWordAt: null, finishedAt: null,
     provider: state.provider, withScreen, promptChars: 0, failedOver: false,
   };
-  const user = { id: crypto.randomUUID(), role: 'user', text, display: display || text, withScreen };
+  const user = { id: crypto.randomUUID(), role: 'user', text, display: display || text, withScreen, rewrite };
   const reply = { id: crypto.randomUUID(), role: 'assistant', text: '', html: '', status: 'running', timing };
   messages.push(user, reply);
   running = reply;
@@ -582,7 +583,11 @@ async function ask({ text, display, withScreen = false }) {
     await catchUpAudio();
     for (let i = 0; ; i++) {
       const t = targets[i], p = bridge.PROVIDERS[t.name];
-      const { body, upTo, modeKey } = buildMessage(text, chatKey(t.name, t.chatId), withScreen);
+      // A rewrite in a chat that didn't write the answer (switched service, new chat) gets the answer's text too.
+      const answer = rewrite && messages.findLast((m) => m.role === 'assistant' && m.status === 'complete' && m.text);
+      const elsewhere = answer && answer.chatKey !== chatKey(t.name, t.chatId);
+      const question = elsewhere ? `${text}\n\nThe answer to rewrite:\n<answer>\n${answer.text}\n</answer>` : text;
+      const { body, upTo, modeKey } = buildMessage(question, chatKey(t.name, t.chatId), withScreen, rewrite);
       Object.assign(timing, { builtAt: Date.now(), promptChars: body.length, provider: t.name });
       user.transcriptUpTo = upTo;
       try {
@@ -603,8 +608,8 @@ async function ask({ text, display, withScreen = false }) {
         if (!t.chatId && r.chatId) sessionChats[t.name] = r.chatId;
         const key = chatKey(t.name, t.chatId || r.chatId);
         sentModes[key] = modeKey;
-        sentUpTo[key] = upTo;
-        Object.assign(reply, { text: r.text, html: r.html, status: 'complete' });
+        sentUpTo[key] = upTo; // unchanged by a rewrite (no lines sent): the next question still gets them
+        Object.assign(reply, { text: r.text, html: r.html, status: 'complete', chatKey: key });
         break;
       } catch (e) {
         // Switch to the other service only for a recognised problem (e.code), and only before any answer text
@@ -690,9 +695,9 @@ ipcMain.on('ask', (_e, q) => ask(q));
 ipcMain.on('chat-retry', () => {
   const i = messages.findLastIndex((m) => m.role === 'user');
   if (i < 0 || running) return;
-  const { text, display, withScreen } = messages[i];
+  const { text, display, withScreen, rewrite } = messages[i];
   messages = messages.slice(0, i);
-  ask({ text, display, withScreen });
+  ask({ text, display, withScreen, rewrite });
 });
 ipcMain.on('clear-chat', () => clearChat());
 ipcMain.on('chat-dismiss-error', () => {

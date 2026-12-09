@@ -26,6 +26,7 @@ Doer has three layers.
 In AI chat settings, pick the main service (ChatGPT or Claude), and for each service you use, log in (inside Doer) and paste the link of the chat Doer should post into. Anything written at the top of that chat applies to every answer.
 
 - **Switching:** if the main service fails before answering (logged out, captcha, limit reached, page changed, no response within 15 s), the question goes to the other service, if it has a chat link, with a note in the chat window. Later questions go there too until the session ends. The chat switched to gets your mode and the whole transcript so far.
+- **Humanize:** the ✍ Humanize button next to Follow-up questions and Recap asks the chat to rewrite its last answer so it sounds natural, the way you'd say it aloud. The new version appears under the original. Free: it's one more message in your chat.
 - **New chat for each session** (optional): each session starts new chats instead of using the links, with your mode sent first.
 - **Answer speed:** the Sessions page shows the median and slowest time to first words and to a finished answer; each answer in a session shows its own.
 

@@ -95,8 +95,33 @@ app.whenReady().then(async () => {
     const again = await askAndWait('same chat');
     assert(!again.text.includes('BE BRIEF'), `the mode is sent once per chat: ${again.text}`);
     await js(`doer.send('clear-chat')`);
+    // Humanize: disabled with nothing to rewrite; after an answer, it asks the same chat to rewrite its last answer.
+    const humanizeBtn = (action) => js(`(() => { const b = [...document.querySelectorAll('#actions button')].find((b) => b.textContent.includes('Humanize'));
+      return b && (${action === 'click' ? 'b.click(), true' : 'b.disabled'}); })()`);
+    await sleep(200);
+    assert.strictEqual(await humanizeBtn('disabled'), true, 'Humanize is disabled with no answer to rewrite');
     const cleared = await askAndWait('after clear');
     assert(cleared.text.includes('BE BRIEF'), `Clear starts over, so the mode is sent again: ${cleared.text}`);
+    assert(await js(`(() => { const a = document.getElementById('actions'); return a.scrollWidth <= a.clientWidth; })()`), 'the quick actions fit the panel');
+    const humanized = async () => {
+      const lastId = (await js(`doer.invoke('get-messages')`)).at(-1).id;
+      assert.strictEqual(await humanizeBtn('disabled'), false, 'Humanize is enabled after an answer');
+      await humanizeBtn('click');
+      for (;;) {
+        const last = (await js(`doer.invoke('get-messages')`)).at(-1);
+        if (last.id !== lastId && last.role === 'assistant' && last.status !== 'running') return last;
+        await sleep(200);
+      }
+    };
+    const h = await humanized();
+    assert.strictEqual(h.status, 'complete', h.error);
+    assert(h.text.includes('Rewrite your last answer so it sounds natural'), `Humanize sends the rewrite request: ${h.text}`);
+    assert(!h.text.includes('The answer to rewrite'), 'the same chat has the answer: its text is not sent again');
+    // In a chat that didn't write the answer, the answer's text goes along.
+    await js(`doer.patch({ chatIds: { chatgpt: 'fresh-chat', claude: '' } })`);
+    const h2 = await humanized();
+    assert(h2.text.includes('The answer to rewrite') && h2.text.includes('Rewrite your last answer'), `another chat gets the answer to rewrite: ${h2.text}`);
+    await js(`doer.patch({ chatIds: { chatgpt: 'other', claude: '' } })`);
 
     // The main service fails with a recognised problem before answering: the question goes to the other service,
     // whose chat gets the mode (it never had it), and later questions go there first.
