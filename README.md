@@ -97,8 +97,10 @@ The first time, create the release: `gh release create selectors --prerelease --
 | Ask with screenshot | Ctrl+Shift+Enter |
 | Clear | Ctrl+R |
 | Start / stop session | Ctrl+Shift+\ |
-| Move window | Ctrl+Arrows |
+| Move window | Drag the logo, or Ctrl+Arrows |
 | Scroll answer | Ctrl+Shift+Up / Down |
+
+Double-click the logo to put the pill back at the top of the screen. Near the bottom of the screen, the chat opens above the pill.
 
 ## Tests
 

@@ -151,29 +151,40 @@ function setVisible(w, on) {
   else if (!on && w.isVisible()) w.hide();
 }
 
-// The chat panel hangs 6px under the control pill, centred on it.
-// Only moves the window when the spot changes: at fractional display scaling (e.g. 150%) every setPosition
-// re-rounds the window's pixel size, so calling it on each state update made the chat wobble by a pixel.
+// The chat panel hangs 6px under the control pill, centred on it, or 6px above it when there's no room below (the pill
+// near the bottom of the screen).
+// Windows are moved with setBounds and a fixed size, never setPosition: at fractional display scaling (125%, 150%)
+// every setPosition re-rounds the window's size up, so a dragged window grew ~1 px per move. And only when the spot
+// changes, so a state update that changes nothing doesn't touch the window.
+const PILL = { width: 163, height: 50 };
 let chatPositionApplied = '';
 function positionChat() {
-  const c = control.getBounds();
-  const x = c.x + Math.round((c.width - 540) / 2), y = c.y + c.height + 6;
-  if (`${x},${y}` === chatPositionApplied) return;
-  chatPositionApplied = `${x},${y}`;
-  chat.setPosition(x, y);
+  const c = control.getBounds(), h = chatHeight();
+  const wa = screen.getDisplayMatching(c).workArea;
+  const x = c.x + Math.round((c.width - 540) / 2);
+  const y = c.y + c.height + 6 + h <= wa.y + wa.height ? c.y + c.height + 6 : c.y - 6 - h;
+  if (`${x},${y},${h}` === chatPositionApplied) return;
+  chatPositionApplied = `${x},${y},${h}`;
+  chat.setBounds({ x, y, width: 540, height: h });
 }
 
+// Anywhere on the display it's dragged to, fully on screen. Kept on screen by its real size: Windows may make it a few
+// px bigger than asked (56 high at 100% scaling), and that size no longer changes.
 function moveControlTo(x, y) {
-  const wa = screen.getDisplayMatching({ x, y, width: 163, height: 50 }).workArea;
+  const wa = screen.getDisplayMatching({ x, y, ...PILL }).workArea;
+  const real = control.getBounds();
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
-  // Keep room under the pill for the chat panel.
-  control.setPosition(clamp(x, wa.x, wa.x + wa.width - 163), clamp(y, wa.y, wa.y + wa.height - 50 - 150));
+  control.setBounds({
+    x: clamp(x, wa.x, wa.x + wa.width - Math.max(PILL.width, real.width)),
+    y: clamp(y, wa.y, wa.y + wa.height - Math.max(PILL.height, real.height)),
+    ...PILL,
+  });
   positionChat();
 }
 const moveControlBy = (dx, dy) => { const [x, y] = control.getPosition(); moveControlTo(x + dx, y + dy); };
 function resetControlPosition() {
   const { bounds, workArea } = screen.getDisplayMatching(control.getBounds());
-  moveControlTo(bounds.x + Math.round((bounds.width - 163) / 2), workArea.y + 25);
+  moveControlTo(bounds.x + Math.round((bounds.width - PILL.width) / 2), workArea.y + 25);
 }
 
 function chatHeight() {

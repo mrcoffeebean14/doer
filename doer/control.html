@@ -5,15 +5,20 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
 <title>Doer</title>
 <style>
+  /* The cursor never changes over the overlay: always the plain arrow (no hand, I-beam or 'not allowed'). */
+  *, *::before, *::after { cursor: default !important; }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 600 12px system-ui, sans-serif; user-select: none; }
   main { position: absolute; inset: 2px; border-radius: 999px; background: hsla(252, 10%, 10%, .8);
          box-shadow: 0 0 0 1px rgba(207, 226, 255, .24), 0 -.5px 0 0 rgba(255, 255, 255, .8); overflow: hidden; }
-  #drag { position: absolute; inset: 0; width: 100%; border: 0; background: transparent; cursor: default; }
-  #drag:hover + .glow { filter: brightness(3); }
-  .glow { position: absolute; inset: 0; pointer-events: none; border-radius: 999px; background: hsla(252, 10%, 10%, .8); transition: filter 75ms; }
-  #logo { position: absolute; left: 12px; top: 50%; translate: 0 -50%; width: 24px; height: 24px; pointer-events: none; }
+  .glow { position: absolute; inset: 0; pointer-events: none; border-radius: 999px; background: hsla(252, 10%, 10%, .8); }
+  /* The logo is the only drag handle; the rest of the background does nothing. */
+  #logo { position: absolute; left: 8px; top: 50%; translate: 0 -50%; width: 32px; height: 32px; padding: 4px; border: 0; border-radius: 50%;
+          background: transparent; color: #fff; transition: filter 75ms, background 75ms; touch-action: none; }
+  #logo:hover { background: rgba(255, 255, 255, .12); filter: brightness(1.3); }
+  #logo.dragging { background: rgba(255, 255, 255, .18); }
+  #logo svg { width: 24px; height: 24px; display: block; pointer-events: none; }
   .right { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 9px 0 8px; pointer-events: none; }
-  button.pill { pointer-events: auto; border: 0; color: #fff; font: inherit; cursor: pointer; transition: transform 150ms, filter 150ms; }
+  button.pill { pointer-events: auto; border: 0; color: #fff; font: inherit; transition: transform 150ms, filter 150ms; }
   button.pill:hover { transform: scale(1.05); filter: brightness(1.25); }
   #toggle { width: 66px; height: 32px; border-radius: 999px; display: flex; align-items: center; justify-content: center; gap: 4px;
             background: linear-gradient(#0544a9, #022c70); box-shadow: 0 0 0 .5px #0c44a1, inset 0 -1px #022c70, inset 0 .5px #81b6ff; }
@@ -29,9 +34,8 @@
 </head>
 <body>
 <main>
-  <button id="drag" aria-label="Drag control window (click: open dashboard, double-click: reset position)" tabindex="-1"></button>
   <div class="glow"></div>
-  <svg id="logo" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2.4"/><circle cx="12" cy="12" r="3.5" fill="#fff"/></svg>
+  <button id="logo" tabindex="-1" aria-label="Move Doer (drag; double-click: back to the top)" title="Drag to move · double-click: back to the top"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#fff" stroke-width="2.4"/><circle cx="12" cy="12" r="3.5" fill="#fff"/></svg></button>
   <div class="right">
     <button class="pill" id="toggle" tabindex="-1"></button>
     <button class="pill" id="session" tabindex="-1"></button>
@@ -73,27 +77,25 @@
     doer.send(s.session ? 'end-session' : 'start-session');
   };
 
-  // Drag the pill by hand (the original does the same, so a plain click can open the dashboard).
+  // Drag the pill by its logo (anywhere on screen; main.js keeps it on screen and the chat with it). A plain click does
+  // nothing, a double-click puts it back at the top centre.
   let drag = null;
-  const drag$ = $('drag');
-  drag$.onpointerdown = (e) => {
+  const logo = $('logo');
+  logo.onpointerdown = (e) => {
     if (e.button !== 0) return;
-    drag$.setPointerCapture(e.pointerId);
+    logo.setPointerCapture(e.pointerId);
     drag = { mx: e.screenX, my: e.screenY, wx: window.screenX, wy: window.screenY, moved: false };
   };
-  drag$.onpointermove = (e) => {
+  logo.onpointermove = (e) => {
     if (!drag) return;
     const dx = e.screenX - drag.mx, dy = e.screenY - drag.my;
     if (!drag.moved && Math.hypot(dx, dy) <= 2) return;
     drag.moved = true;
+    logo.classList.add('dragging');
     doer.send('control-window-drag', { x: Math.round(drag.wx + dx), y: Math.round(drag.wy + dy) });
   };
-  drag$.onpointerup = (e) => {
-    const wasClick = drag && !drag.moved;
-    drag = null;
-    if (wasClick && e.detail === 1) doer.send('open-dashboard');
-  };
-  drag$.ondblclick = () => doer.send('control-window-reset-position');
+  logo.onpointerup = logo.onpointercancel = () => { drag = null; logo.classList.remove('dragging'); };
+  logo.ondblclick = () => doer.send('control-window-reset-position');
 </script>
 </body>
 </html>
