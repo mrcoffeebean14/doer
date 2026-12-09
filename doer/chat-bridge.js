@@ -320,14 +320,50 @@ async function updateSelectors(dir) {
   } catch {} // not published yet, or offline
 }
 
+// Google refuses to sign anyone in inside an app's embedded browser (it could read the password) and shows this page.
+// That can't be got around, only explained: the login window goes back to the service and says to use email instead.
+function isGoogleRefusal(url, title = '') {
+  if (/couldn.t sign you in/i.test(title)) return true;
+  try { const u = new URL(url); return u.hostname === 'accounts.google.com' && u.pathname.includes('/signin/rejected'); } catch { return false; }
+}
+const GOOGLE_HELP = 'Google doesn’t allow signing in inside apps. Choose “Continue with email” with the same address instead '
+  + '(if your account only ever used Google, use “Forgot password” to set a password first).';
+
 function login(p) {
   const w = new BrowserWindow({
-    width: 1100, height: 850, title: 'Log in, then close this window',
+    width: 1100, height: 850, title: 'Log in, then close this window', autoHideMenuBar: true,
     webPreferences: { session: chatSession() },
+  });
+  const wc = w.webContents;
+  let refused = false;
+  const check = () => {
+    if (w.isDestroyed() || !isGoogleRefusal(wc.getURL(), wc.getTitle())) return;
+    refused = true;
+    wc.loadURL(p.home).catch(() => {});
+  };
+  for (const e of ['did-navigate', 'did-navigate-in-page', 'page-title-updated']) wc.on(e, check);
+  // Back on the service's page: a banner saying why, and what to do (plain text, with a close button).
+  wc.on('did-finish-load', () => {
+    if (!refused || isGoogleRefusal(wc.getURL(), wc.getTitle())) return;
+    refused = false;
+    wc.executeJavaScript(`(() => {
+      const d = document.createElement('div');
+      d.id = 'doer-google-help';
+      d.textContent = ${JSON.stringify(GOOGLE_HELP)};
+      d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:12px 44px 12px 16px;background:#1a56db;color:#fff;font:14px system-ui,sans-serif';
+      const x = document.createElement('button');
+      x.textContent = '×';
+      x.setAttribute('aria-label', 'Close');
+      x.style.cssText = 'position:absolute;right:10px;top:6px;border:0;background:none;color:#fff;font-size:20px';
+      x.onclick = () => d.remove();
+      d.append(x);
+      document.documentElement.append(d);
+    })()`).catch(() => {});
   });
   w.loadURL(p.home);
   // Start the worker fresh so it picks up the new login cookies.
   w.on('closed', () => { worker?.destroy(); worker = null; });
+  return w;
 }
 
-module.exports = { PROVIDERS, TIMING, chatSession, send, sendFresh, cancel, warmup, login, applySignedSelectors, updateSelectors };
+module.exports = { PROVIDERS, TIMING, chatSession, send, sendFresh, cancel, warmup, login, isGoogleRefusal, applySignedSelectors, updateSelectors };

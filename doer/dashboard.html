@@ -210,7 +210,7 @@
         h('select', { value: S.provider, onChange: (e) => patch({ provider: e.target.value }) },
           h('option', { value: 'chatgpt' }, 'ChatGPT'), h('option', { value: 'claude' }, 'Claude'))),
       [['chatgpt', 'ChatGPT', 'https://chatgpt.com/c/…'], ['claude', 'Claude', 'https://claude.ai/chat/…']].map(([key, name, example]) =>
-        settingRow(`${name} chat`, `Paste the chat link (or its ID) Doer should post into. Log in opens ${name} inside Doer: log in once, then close the window. Email login is the most reliable.`,
+        settingRow(`${name} chat`, `Paste the chat link (or its ID) Doer should post into. Log in opens ${name} inside Doer: log in once with your email, then close the window. Google sign-in doesn’t work inside apps (Google blocks it).`,
           h('div', { style: 'display:flex;gap:8px' },
             h('input', { type: 'text', style: 'width:260px', value: S.chatIds[key], placeholder: example, 'aria-label': `${name} chat link`,
               onChange: (e) => patch({ chatIds: { ...S.chatIds, [key]: e.target.value } }) }),

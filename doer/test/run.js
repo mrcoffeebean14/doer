@@ -79,6 +79,23 @@ app.whenReady().then(async () => {
     assert.strictEqual(bridge.applySignedSelectors(data, sig, pub), true);
     assert.strictEqual(bridge.PROVIDERS.claude.busy, '.new-stop');
 
+    // Google refuses sign-in inside apps: recognised, and the login window goes back to the service with an explanation.
+    assert(bridge.isGoogleRefusal('https://accounts.google.com/v3/signin/rejected?continue=x'));
+    assert(bridge.isGoogleRefusal('about:blank', 'Couldn’t sign you in'));
+    assert(!bridge.isGoogleRefusal('https://accounts.google.com/v3/signin/identifier?continue=x', 'Sign in - Google Accounts'));
+    assert(!bridge.isGoogleRefusal('https://chatgpt.com/', 'ChatGPT'));
+    const loginWin = bridge.login(fake);
+    await new Promise((r) => loginWin.webContents.once('did-finish-load', r));
+    loginWin.webContents.loadURL(`data:text/html,<title>Couldn’t sign you in</title>Try again`).catch(() => {});
+    let help = null;
+    for (let i = 0; i < 50 && !help; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      help = await loginWin.webContents.executeJavaScript(`document.getElementById('doer-google-help')?.textContent ?? null`).catch(() => null);
+    }
+    assert(loginWin.webContents.getURL().startsWith(page), `back on the service's page: ${loginWin.webContents.getURL()}`);
+    assert(/Continue with email/.test(help ?? ''), `the login page explains what to do instead: ${help}`);
+    loginWin.close();
+
     console.log('PASS');
     app.exit(0);
   } catch (e) {
