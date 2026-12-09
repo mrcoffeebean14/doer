@@ -322,9 +322,12 @@ async function updateSelectors(dir) {
 
 // Google refuses to sign anyone in inside an app's embedded browser (it could read the password) and shows this page.
 // That can't be got around, only explained: the login window goes back to the service and says to use email instead.
+// Only on Google's own sign-in site, by its exact path or its title there.
 function isGoogleRefusal(url, title = '') {
-  if (/couldn.t sign you in/i.test(title)) return true;
-  try { const u = new URL(url); return u.hostname === 'accounts.google.com' && u.pathname.includes('/signin/rejected'); } catch { return false; }
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  return u.origin === 'https://accounts.google.com'
+    && (/^\/(v\d+\/)?signin\/rejected/.test(u.pathname) || /couldn.t sign you in/i.test(title));
 }
 const GOOGLE_HELP = 'Google doesn’t allow signing in inside apps. Choose “Continue with email” with the same address instead '
   + '(if your account only ever used Google, use “Forgot password” to set a password first).';
@@ -336,15 +339,17 @@ function login(p) {
   });
   const wc = w.webContents;
   let refused = false;
+  const origin = (u) => { try { return new URL(u).origin; } catch { return null; } };
+  // Once per refusal: back to the service's page, then nothing more until the banner is shown there.
   const check = () => {
-    if (w.isDestroyed() || !isGoogleRefusal(wc.getURL(), wc.getTitle())) return;
+    if (refused || w.isDestroyed() || !isGoogleRefusal(wc.getURL(), wc.getTitle())) return;
     refused = true;
     wc.loadURL(p.home).catch(() => {});
   };
   for (const e of ['did-navigate', 'did-navigate-in-page', 'page-title-updated']) wc.on(e, check);
-  // Back on the service's page: a banner saying why, and what to do (plain text, with a close button).
+  // Back on the service's own site: a banner saying why, and what to do (plain text, with a close button).
   wc.on('did-finish-load', () => {
-    if (!refused || isGoogleRefusal(wc.getURL(), wc.getTitle())) return;
+    if (!refused || origin(wc.getURL()) !== origin(p.home)) return;
     refused = false;
     wc.executeJavaScript(`(() => {
       const d = document.createElement('div');

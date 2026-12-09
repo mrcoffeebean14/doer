@@ -1,5 +1,5 @@
 // Bridge self-check: runs chat-bridge against test/fake-chat.html inside Electron.
-const { app, nativeImage, BrowserWindow } = require('electron');
+const { app, nativeImage, BrowserWindow, net } = require('electron');
 const assert = require('assert');
 const crypto = require('crypto');
 const path = require('path');
@@ -79,19 +79,26 @@ app.whenReady().then(async () => {
     assert.strictEqual(bridge.applySignedSelectors(data, sig, pub), true);
     assert.strictEqual(bridge.PROVIDERS.claude.busy, '.new-stop');
 
-    // Google refuses sign-in inside apps: recognised, and the login window goes back to the service with an explanation.
+    // Google refuses sign-in inside apps: recognised (on Google's own site only), and the login window goes back to the
+    // service with an explanation. Google's refusal page is served locally, inside the chat session.
     assert(bridge.isGoogleRefusal('https://accounts.google.com/v3/signin/rejected?continue=x'));
-    assert(bridge.isGoogleRefusal('about:blank', 'Couldn’t sign you in'));
+    assert(bridge.isGoogleRefusal('https://accounts.google.com/v3/signin/identifier', 'Couldn’t sign you in'));
     assert(!bridge.isGoogleRefusal('https://accounts.google.com/v3/signin/identifier?continue=x', 'Sign in - Google Accounts'));
+    assert(!bridge.isGoogleRefusal('https://chat.example/v3/signin/rejected', 'Couldn’t sign you in'), 'only on Google’s site');
     assert(!bridge.isGoogleRefusal('https://chatgpt.com/', 'ChatGPT'));
+    bridge.chatSession().protocol.handle('https', (req) => (new URL(req.url).hostname === 'accounts.google.com'
+      ? new Response('<title>Couldn’t sign you in</title>Try again', { headers: { 'content-type': 'text/html' } })
+      : net.fetch(req, { bypassCustomProtocolHandlers: true })));
     const loginWin = bridge.login(fake);
     await new Promise((r) => loginWin.webContents.once('did-finish-load', r));
-    loginWin.webContents.loadURL(`data:text/html,<title>Couldn’t sign you in</title>Try again`).catch(() => {});
+    const helpText = () => loginWin.webContents.executeJavaScript(`document.getElementById('doer-google-help')?.textContent ?? null`).catch(() => null);
+    // A look-alike page elsewhere is left alone.
+    await loginWin.webContents.loadURL('data:text/html,<title>Couldn’t sign you in</title>look-alike').catch(() => {});
+    await new Promise((r) => setTimeout(r, 500));
+    assert(loginWin.webContents.getURL().startsWith('data:'), 'a look-alike page elsewhere is not treated as Google’s');
+    loginWin.webContents.loadURL('https://accounts.google.com/v3/signin/rejected?continue=x').catch(() => {});
     let help = null;
-    for (let i = 0; i < 50 && !help; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-      help = await loginWin.webContents.executeJavaScript(`document.getElementById('doer-google-help')?.textContent ?? null`).catch(() => null);
-    }
+    for (let i = 0; i < 50 && !help; i++) { await new Promise((r) => setTimeout(r, 100)); help = await helpText(); }
     assert(loginWin.webContents.getURL().startsWith(page), `back on the service's page: ${loginWin.webContents.getURL()}`);
     assert(/Continue with email/.test(help ?? ''), `the login page explains what to do instead: ${help}`);
     loginWin.close();
