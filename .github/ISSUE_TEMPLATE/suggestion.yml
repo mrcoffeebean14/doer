@@ -1,0 +1,36 @@
+name: Suggest an improvement
+description: An idea to make Doer better
+title: "[Suggestion]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Overlay / pill
+        - Chat window
+        - Transcription
+        - AI answers
+        - Shortcuts
+        - Installer / updates
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your suggestion
+      description: What should change or be added?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it helps
+      description: What problem does it solve, or when would you use it?
+  - type: input
+    id: version
+    attributes:
+      label: Doer version
+      placeholder: e.g. 1.0.0

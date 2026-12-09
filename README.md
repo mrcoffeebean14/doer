@@ -104,6 +104,10 @@ The first time, create the release: `gh release create selectors --prerelease --
 
 Double-click the logo to put the pill back at the top of the screen. Near the bottom of the screen, the chat opens above the pill.
 
+## Suggest an improvement
+
+Have an idea? **[Fill in the suggestion form](https://github.com/mrcoffeebean14/doer/issues/new?template=suggestion.yml)**. It asks which part of Doer the idea is about, what should change, and why it helps. You need a GitHub account to send it.
+
 ## Tests
 
 ```
