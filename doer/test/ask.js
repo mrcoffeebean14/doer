@@ -147,6 +147,25 @@ app.whenReady().then(async () => {
     assert.deepStrictEqual([half.status, half.timing.provider, half.note], ['error', 'chatgpt', undefined]);
     bridge.send = realSend;
 
+    // The chat bridge on its own, against pages that misbehave. An old answer on the page must never come back as
+    // the answer to a question that didn't go out.
+    const page = (flags) => ({ ...bridge.PROVIDERS.chatgpt, url: (id) => `${fakeUrl.href}?${flags}#${id}` });
+    const sendTo = (flags, text) => bridge.send({ provider: page(flags), chatId: 't1', text });
+    const fails = async (flags, code) => {
+      const e = await sendTo(flags, 'lost question').then((r) => assert.fail(`${flags}: answered ${JSON.stringify(r.text)}`), (x) => x);
+      assert.strictEqual(e.code, code, `${flags}: ${e.message}`);
+    };
+    await fails('history&nosend', 'selector');
+    await fails('history&outofusage', 'limit');
+    const enter = await sendTo('history&ignoreclick', 'by enter');
+    assert.match(enter.text, /you said: by enter$/, 'a site that ignores the click gets Enter');
+    const draft = await sendTo('draft', 'clean');
+    assert.match(draft.text, /you said: clean$/, `the box is emptied first: ${draft.text}`);
+    // Two answers to choose from: the left one is taken (it's second in the markup), and the next question goes out.
+    const chosen = await sendTo('choice', 'pick');
+    assert.strictEqual(chosen.text, 'LEFT ANSWER to pick');
+    assert.match((await sendTo('choice', 'after')).text, /you said: after$/);
+
     await js(`doer.patch({ chatIds: { chatgpt: '', claude: '' } })`);
     const c = await askAndWait('third');
     assert.strictEqual(c.status, 'error');

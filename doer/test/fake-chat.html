@@ -6,7 +6,14 @@
      ?auth     logged out: a login button, no question box
      ?stall    sending does nothing
      ?renamed  the question box and send button have new markup (only the bridge's fallback finds them)
-     ?ratelimit-topic  the conversation itself talks about rate limits (must not look like a limit) -->
+     ?ratelimit-topic  the conversation itself talks about rate limits (must not look like a limit)
+     ?history      an earlier answer is already on the page
+     ?draft        the question box starts with text left over from before
+     ?ignoreclick  clicking Send does nothing (Enter still sends)
+     ?nosend       neither clicking nor Enter sends
+     ?outofusage   ChatGPT's "You're out of usage" notice, and nothing sends
+     ?choice       two answers side by side to choose from, and no new question until one is chosen -->
+<style>.pair { display: flex; flex-direction: row-reverse; } .pair > div { flex: 1; }</style>
 <div id="log"></div>
 <div id="prompt-textarea" contenteditable="true"></div>
 <button id="composer-submit-button" disabled>Send</button>
@@ -23,10 +30,34 @@
     document.getElementById('log').insertAdjacentHTML('beforeend',
       '<div data-message-author-role="user">How would you design a rate limit? What if a client reached the limit?</div>');
   }
+  if (flag('history')) document.getElementById('log').insertAdjacentHTML('beforeend', '<div data-message-author-role="assistant">OLD ANSWER</div>');
+  if (flag('draft')) { box.textContent = 'OLD DRAFT'; btn.disabled = false; }
+  if (flag('outofusage')) document.body.insertAdjacentHTML('beforeend', '<div>You’re out of usage until 5:51 AM</div>');
+  const sends = !flag('nosend') && !flag('outofusage');
+  let choosing = false; // two answers shown, none chosen yet: no new question
   let files = 0;
   box.addEventListener('paste', (e) => { files += e.clipboardData.files.length; e.preventDefault(); });
   box.addEventListener('input', () => { btn.disabled = !box.textContent.trim(); });
-  btn.onclick = () => {
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (sends) submit(); } });
+  btn.onclick = () => { if (sends && !flag('ignoreclick')) submit(); };
+  // In the markup the right answer comes first; row-reverse shows it on the right.
+  function choice(q) {
+    choosing = true;
+    const pair = document.createElement('div');
+    pair.className = 'pair';
+    for (const side of ['RIGHT', 'LEFT']) {
+      pair.insertAdjacentHTML('beforeend', `<div><div data-message-author-role="assistant">${side} ANSWER to ${q}</div><button hidden>I prefer this response</button></div>`);
+    }
+    document.getElementById('log').append(pair);
+    setTimeout(() => {
+      pair.querySelectorAll('button').forEach((b) => {
+        b.hidden = false;
+        b.onclick = () => { [...pair.children].forEach((c) => c !== b.parentElement && c.remove()); b.remove(); choosing = false; };
+      });
+    }, 200);
+  }
+  function submit() {
+    if (choosing) return;
     const q = box.textContent;
     box.textContent = '';
     btn.disabled = true;
@@ -35,8 +66,13 @@
       document.body.insertAdjacentHTML('beforeend', '<div role="alert">You\'ve reached your usage limit. Try again later.</div>');
       return;
     }
+    if (flag('choice') && !choosing && !document.querySelector('.pair')) { choice(q); return; }
+    // Like Claude: a heading for screen readers, then the answer, then (once done) a toolbar with the time.
+    // Doer must leave out all but the answer.
     const msg = document.createElement('div');
     msg.dataset.messageAuthorRole = 'assistant';
+    msg.innerHTML = '<h3 class="sr-only">ChatGPT said:</h3><p></p>';
+    const body = msg.querySelector('p');
     document.getElementById('log').append(msg);
     const stop = document.createElement('button');
     stop.dataset.testid = 'stop-button';
@@ -44,9 +80,12 @@
     const words = `files=${files} you said: ${q}`.split(' ');
     let i = 0;
     const t = setInterval(() => {
-      msg.innerText += (i ? ' ' : '') + words[i++];
-      // Like Claude, a time label inside the answer once it's done: Doer must leave it out.
-      if (i === words.length) { clearInterval(t); stop.remove(); msg.insertAdjacentHTML('beforeend', '<div><span>just now</span></div>'); }
+      body.textContent += (i ? ' ' : '') + words[i++];
+      if (i === words.length) {
+        clearInterval(t);
+        stop.remove();
+        msg.insertAdjacentHTML('beforeend', '<div role="toolbar"><button>Copy</button><time><span>just now</span><span>2:07 AM</span></time></div>');
+      }
     }, 100);
-  };
+  }
 </script>

@@ -32,10 +32,27 @@ const PROVIDERS = {
 // element is the answer could show your own question back as the reply.
 const FALLBACK = { input: '[contenteditable="true"], textarea', send: 'button[aria-label*="send" i], button[type="submit"]' };
 
+// Inside an answer, what isn't the answer: a heading only screen readers get ("Claude responded:", "ChatGPT said:"),
+// the Copy / Retry toolbar, and the time ("just now", "2:07 AM"). Checked on claude.ai on 2026-12-24.
+const NOT_ANSWER = '.sr-only, [role="toolbar"], time';
+
 // An answer is finished SETTLE ms after the stop button went away with the text unchanged; or, if no stop button
 // was ever seen (its selector drifted), after QUIET ms with no change. STALL: no answer and no stop button this
 // long after sending = something is wrong.
-const TIMING = { SETTLE: 400, QUIET: 2500, STALL: 15000 };
+// SENT: how long the question box may stay full after Send (the site normally empties it at once).
+const TIMING = { SETTLE: 400, QUIET: 2500, STALL: 15000, SENT: 3000 };
+
+// ChatGPT sometimes writes two answers side by side and asks "Which response do you prefer?", and takes no new
+// question until one is chosen. Doer always takes the one on the left, without asking. True if it chose.
+// ponytail: matched by the button's text and a guessed test id, not yet seen live; if the choice still blocks,
+// look at the real markup (bridge-check --show) and fix it here.
+const PICK_LEFT = `(() => {
+  const b = [...document.querySelectorAll('button')]
+    .filter((e) => e.offsetParent && (/prefer-response/i.test(e.dataset.testid ?? '') || /^\\s*I prefer this( response)?\\s*$/i.test(e.textContent)))
+    .sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left)[0];
+  b?.click();
+  return !!b;
+})()`;
 
 // ---------------------------------------------------------------- what went wrong
 // Each failure carries a code, so the caller can decide (e.g. switch to the other chat provider).
@@ -57,11 +74,11 @@ const DIAGNOSE = (withText, conversation) => `(() => {
   if (/^just a moment/i.test(document.title) || document.querySelector('iframe[src*="challenges.cloudflare.com"], #challenge-form, [name="cf-turnstile-response"]')) return 'captcha';
   if (/\\/(auth|login|log-in|signin)(\\/|$)/i.test(location.pathname) || document.querySelector('[data-testid="login-button"]')) return 'auth';
   if (!${withText}) return null;
-  const skip = ${JSON.stringify(conversation)} + ', [data-message-author-role], [data-testid="user-message"], script, style';
+  const skip = ${JSON.stringify(conversation)} + ', [data-message-author-role], [data-testid="user-message"], [contenteditable="true"], textarea, script, style';
   const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   let text = '';
   for (let n; (n = walk.nextNode());) if (!n.parentElement?.closest(skip)) text += n.data + ' ';
-  return /(reached|hit) (your|the) (\\w+ )?(usage |message |rate )?limit|usage limit|message limit|too many (messages|requests)|rate limit/i.test(text) ? 'limit' : null;
+  return /(reached|hit) (your|the) (\\w+ )?(usage |message |rate )?limit|usage limit|message limit|too many (messages|requests)|rate limit|out of (usage|messages|credits)/i.test(text) ? 'limit' : null;
 })()`;
 
 function chatSession() {
@@ -146,6 +163,14 @@ async function open(w, p, chatId) {
   }
   await w.ready;
   await wc.executeJavaScript(WATCH, true);
+  // Hidden only in this hidden window, which nobody sees.
+  await wc.executeJavaScript(`(() => {
+    if (document.getElementById('doer-hide')) return;
+    const s = document.createElement('style');
+    s.id = 'doer-hide';
+    s.textContent = ${JSON.stringify(`:is(${p.reply}) :is(${NOT_ANSWER}) { display: none !important; }`)};
+    document.head.append(s);
+  })()`, true);
 }
 
 async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {}, onSent = () => {}, isCancelled = () => false }) {
@@ -167,11 +192,13 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
   if (origin(wc.getURL()) !== origin(p.home)) throw problem('auth', p);
   if (!(await js(`!!${input}`))) throw problem((await diagnose(true)) ?? 'selector', p, 'the question box');
   if (chatId && !wc.getURL().includes(chatId)) throw new Error(`Chat not found on ${p.name}: check the chat link in Doer settings → AI chat.`);
+  if (await js(PICK_LEFT)) await w.nextChange(1000); // a choice left over from the last answer blocks the box
 
   // Old turns get virtualized (unmounted), so mark existing replies instead of counting them.
   await js(`document.querySelectorAll(${$(p.reply)}).forEach((e) => { e.dataset.doerSeen = '1'; })`);
   const newest = `[...document.querySelectorAll(${$(p.reply)})].filter((e) => !e.dataset.doerSeen).pop()`;
-  await js(`${input}.focus()`);
+  // An empty box: a question that never went out (or a draft the site kept) must not go along with this one.
+  await js(`${input}.focus(); document.execCommand('selectAll'); document.execCommand('delete')`);
 
   if (image) {
     await js(`(() => {
@@ -193,6 +220,18 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
     throw new Error(await js(`!!${sendBtn}`) ? 'The send button stayed disabled (did the screenshot upload fail?)' : PROBLEMS.selector(p, 'the send button'));
   }
   await js(`${sendBtn}.click()`);
+  // Sent = the box emptied. Else press Enter (a real key press, for a site that ignores a scripted click). Still
+  // full: say why, and read no answer: the newest one on the page would be an old one.
+  const boxEmpty = async () => !(await js(`((e) => (e ? e.value ?? e.innerText : '').trim())(${input})`));
+  await waitFor(w, boxEmpty, TIMING.SENT, '').catch(async () => {
+    await js(`${input}.focus()`);
+    for (const type of ['rawKeyDown', 'char', 'keyUp']) {
+      await wc.debugger.sendCommand('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'char' && { text: '\r' }) });
+    }
+    await waitFor(w, boxEmpty, TIMING.SENT, '').catch(async () => {
+      throw problem((await diagnose(true)) ?? 'selector', p, 'a send button that works');
+    });
+  });
   onSent();
 
   // Wait for the answer to appear. No answer and no stop button for STALL = a problem: say which if the page shows it.
@@ -206,20 +245,13 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
     await w.nextChange(250);
   }
 
-  // The answer's text and markup. A time label the site puts at the very end of the answer (Claude: "just now") is
-  // left out of both, the same way, and only when it isn't the answer's only text.
+  // The answer's text (NOT_ANSWER is hidden in this page, see open(), so innerText leaves it out) and markup.
   const read = `(() => {
     const r = ${newest}, busy = !!document.querySelector(${$(p.busy)});
     if (!r) return [null, '', busy];
-    const all = [...r.querySelectorAll('*')];
-    const last = all.filter((e) => !e.children.length && e.textContent.trim()).pop();
-    const label = last?.textContent.trim();
-    if (!last || !/^(just now|now|\\d+ (seconds?|secs?|minutes?|mins?|hours?|hrs?) ago)$/i.test(label)
-      || r.textContent.trim().length <= label.length || !r.textContent.trim().endsWith(label)) return [r.innerText, r.innerHTML, busy];
     const c = r.cloneNode(true);
-    c.querySelectorAll('*')[all.indexOf(last)].remove();
-    const text = r.innerText.replace(/\\s+$/, '');
-    return [text.endsWith(label) ? text.slice(0, -label.length).replace(/\\s+$/, '') : text, c.innerHTML, busy];
+    c.querySelectorAll(${$(NOT_ANSWER)}).forEach((e) => e.remove());
+    return [r.innerText.trim(), c.innerHTML, busy];
   })()`;
   const start = Date.now();
   let last = '', lastHtml = '', changed = Date.now(), sawBusy = false;
@@ -228,6 +260,7 @@ async function sendNow(w, { provider: p, chatId, text, image, onUpdate = () => {
       await js(`document.querySelector(${$(p.busy)})?.click()`).catch(() => {});
       throw Object.assign(new Error('Cancelled'), { cancelled: true });
     }
+    if (await js(PICK_LEFT)) changed = Date.now(); // two answers: the left one stays; wait for it to settle
     const [t, html, busy] = await js(read);
     const now = Date.now();
     sawBusy ||= busy;

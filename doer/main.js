@@ -410,12 +410,20 @@ function describeProviderChange({ provider, error, skipped }) {
 
 // A line that continues the speaker's unfinished sentence (no end punctuation, under 4 s ago) joins it
 // rather than starting a new line, so a pause mid-sentence doesn't split it ("Can you" / "tell me?").
+// A sentence an Ask cut off (cut, see markCut) waits longer: its rest arrives only once the speaker stops.
 function addLine(transcript, line) {
-  const last = transcript.at(-1);
-  if (last?.role === line.role && line.createdAt - last.createdAt < 4000 && !/[.?!]["')]*$/.test(last.text)) {
+  const { cut, ...last } = transcript.at(-1) ?? {};
+  if (last.role === line.role && line.createdAt - last.createdAt < (cut ? 30000 : 4000) && !/[.?!]["')]*$/.test(last.text)) {
     return [...transcript.slice(0, -1), { ...last, text: `${last.text} ${line.text}`, createdAt: line.createdAt }];
   }
   return [...transcript, line];
+}
+
+// The lines an Ask's catch-up just ended mid-sentence (those that arrived since `since`).
+function markCut(since) {
+  const t = state.session?.transcript ?? [];
+  if (!t.some((l) => l.createdAt >= since)) return;
+  patch({ session: { ...state.session, transcript: t.map((l) => (l.createdAt >= since ? { ...l, cut: true } : l)) } });
 }
 
 // Speech detection per role + the provider router. push(role, audio), flush(), close(), reset().
@@ -464,8 +472,10 @@ function drainAudio() {
 // question includes the latest words (the original uploads that unfinished audio for the same reason).
 // The last <100 ms still in the native buffer goes in first.
 async function catchUpAudio() {
+  const since = Date.now();
   drainAudio();
   await listening?.flush();
+  markCut(since);
 }
 
 let ending = false;
