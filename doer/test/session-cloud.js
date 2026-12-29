@@ -3,7 +3,7 @@
 // Speechmatics mid-way, with a status line saying so, and the words still arrive; silence is not streamed
 // (the silent speakers never connect); the mic test doesn't open a third connection during a session; ending
 // the session sends EndOfStream with the right last_seq_no and closes the connection; and when every provider
-// fails the session says the transcript has stopped.
+// fails the session says the transcript is paused.
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -73,9 +73,23 @@ app.whenReady().then(async () => {
   sm.reject = 401;
   await js(`doer.send('start-session')`);
   let status = '';
-  while (!/stopped/.test(status = (await state()).transcriberStatus ?? '')) await sleep(200);
+  while (!/paused/.test(status = (await state()).transcriberStatus ?? '')) await sleep(200);
   console.log(`all failed: "${status}"`);
-  if (!/Speechmatics: the API key was rejected\. No other transcription provider/.test(status)) return fail(`got "${status}"`);
+  if (!/Speechmatics: the API key was rejected\. The transcript is paused/.test(status)) return fail(`got "${status}"`);
+  await js(`doer.send('end-session')`);
+  while ((await state()).session) await sleep(100);
+
+  // 3. No connection at all: said in plain words, and the message goes once it's back.
+  sm.reject = dg.reject = 0;
+  const urls = [require('../deepgram').ENDPOINT.url, require('../speechmatics').REGIONS.global];
+  const connect = ([d, s]) => { require('../deepgram').ENDPOINT.url = d; require('../speechmatics').REGIONS.global = s; };
+  connect(['ws://127.0.0.1:1', 'ws://127.0.0.1:1']);
+  await js(`doer.send('start-session')`);
+  while (!(status = (await state()).transcriberStatus ?? '')) await sleep(100);
+  if (status !== 'No connection for the transcript. Reconnecting…') return fail(`offline: got "${status}"`);
+  connect(urls);
+  while ((await state()).transcriberStatus) await sleep(100);
+  console.log('offline: said so, then recovered');
   await js(`doer.send('end-session')`);
   while ((await state()).session) await sleep(100);
 

@@ -26,14 +26,18 @@ app.whenReady().then(async () => {
     console.log(`finished ${tail} ms after the last words`);
 
     const b = await bridge.send({ provider: fake, chatId: 'abc123', text: 'again' });
-    assert.strictEqual(b.text, 'files=1 you said: again', 'second ask reads the newest reply only');
+    assert.strictEqual(b.text, 'files=0 you said: again', 'second ask reads the newest reply only');
 
-    // cancel() stops a streaming reply; queued sends still run afterwards.
+    // cancel() stops everything asked before it; what's asked after it still runs.
     const c = bridge.send({ provider: fake, chatId: 'abc123', text: 'one two three four five six seven' });
+    const queued = bridge.send({ provider: fake, chatId: 'abc123', text: 'never sent' });
+    queued.catch(() => {});
+    await new Promise((r) => setTimeout(r, 900));
+    bridge.cancel();
     const d = bridge.send({ provider: fake, chatId: 'abc123', text: 'after' });
-    setTimeout(bridge.cancel, 900);
     await assert.rejects(c, (e) => e.cancelled === true);
-    assert.strictEqual((await d).text, 'files=1 you said: after');
+    await assert.rejects(queued, (e) => e.cancelled === true);
+    assert.strictEqual((await d).text, 'files=0 you said: after');
     // No stop button ever seen (selector drifted): the 2.5 s quiet rule still ends the answer.
     const quiet = await bridge.send({ provider: { ...fake, url: (id) => `${page}?nostop#${id}` }, chatId: 'q1', text: 'no stop' });
     assert.strictEqual(quiet.how, 'quiet');

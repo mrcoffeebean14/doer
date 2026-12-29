@@ -81,7 +81,7 @@ pub struct Chunks {
     pub error: Option<String>,
 }
 
-/// Audio recorded since the last call, 16 kHz mono, and the first error a capture thread hit.
+/// Audio recorded since the last call, 16 kHz mono, and what is wrong with recording right now, if anything.
 #[napi]
 pub fn read() -> Chunks {
     let (me, them, error) = capture::take();

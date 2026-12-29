@@ -9,8 +9,9 @@ const REGIONS = {
   us: 'wss://us.rt.speechmatics.com/v2/',
 };
 const RATE = 16000;
-const MAX_BUFFER = RATE * 5;  // samples held while (re)connecting; older audio is dropped
+const MAX_BUFFER = RATE * 60; // samples held while (re)connecting; older audio is dropped
 const FLUSH_TIMEOUT = 1500;   // flush() never holds an Ask up longer than this
+const FLUSH_QUIET = 700;      // …or than this when no words are waiting: the service then often doesn't answer at all
 const CLOSE_TIMEOUT = 2500;   // close() waits this long for the last words
 const PING_MS = 30000;        // the server ends a session after 3 min with no audio and no ping/pong
 const MAX_DROPS = 3;          // recoverable drops in a row (with no words in between) before giving up
@@ -43,12 +44,12 @@ function createStream({
   let ws = null, started = false, lastError = null, ping = null, drops = 0;
   let dead = false, closing = null, finishClose = null;
   let buffer = [], buffered = 0, seqNo = 0;
-  let text = '', sentSinceFlush = false, flushing = null, flushWaiters = [];
+  let text = '', waiting = false, sentSinceFlush = false, flushing = null, flushWaiters = [];
 
   // Speechmatics sends finished words a few at a time; they're joined into one line per sentence/utterance.
-  const emit = () => { const t = text.trim(); text = ''; if (t) { drops = 0; onTranscript(t); onPartial(''); } };
+  const emit = () => { const t = text.trim(); text = ''; waiting = false; if (t) { drops = 0; onTranscript(t); onPartial(''); } };
   // The words of the line in progress, as they're heard: finished words not yet in a line + partial ones.
-  const showPartial = (partial = '') => onPartial(appendPiece(text, partial).trim());
+  const showPartial = (partial = '') => { const t = appendPiece(text, partial).trim(); waiting = !!t; onPartial(t); };
   const settleFlush = () => { flushWaiters.splice(0).forEach((r) => r()); flushing = null; };
 
   function teardown() {
@@ -166,7 +167,7 @@ function createStream({
       ws.send(JSON.stringify({ message: 'ForceEndOfUtterance' }));
       const p = new Promise((resolve) => {
         flushWaiters.push(resolve);
-        setTimeout(resolve, FLUSH_TIMEOUT);
+        setTimeout(() => { if (flushing === p) settleFlush(); }, waiting ? FLUSH_TIMEOUT : FLUSH_QUIET);
       });
       flushing = p;
       return p;

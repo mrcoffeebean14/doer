@@ -20,7 +20,7 @@ const smFrames = (c) => c.frames.length;
   sm.line = 'speechmatics heard this';
   const reset = () => { for (const m of [dg, sm]) { m.conns.length = 0; m.reject = 0; } };
 
-  const setup = (order, keys = { deepgram: 'dg-key', speechmatics: 'sm-key' }) => {
+  const setup = (order, keys = { deepgram: 'dg-key', speechmatics: 'sm-key' }, retryMs) => {
     const lines = [], changes = [];
     const create = {
       deepgram: (o) => deepgram.createStream({ ...o, url: dg.url() }),
@@ -29,6 +29,7 @@ const smFrames = (c) => c.frames.length;
     const router = createRouter({
       providers: order.map((name) => ({ name, apiKey: keys[name], create: create[name] })),
       roles: ['me', 'them'],
+      retryMs,
       onLine: (role, text, provider) => lines.push({ role, text, provider }),
       onChange: (c) => changes.push(c),
     });
@@ -122,6 +123,44 @@ const smFrames = (c) => c.frames.length;
     router.push('me', speech());
     await until(() => dg.conns.length === 1 && dg.conns[0].frames.length >= 1, 'Deepgram used again');
     await router.close();
+  }
+
+  // 6. The connection drops for a while: both fail, then the transcript comes back by itself, with the words
+  //    spoken in between.
+  {
+    reset();
+    dg.reject = sm.reject = 503;
+    const { router, lines, changes } = setup(['deepgram', 'speechmatics'], undefined, [300]);
+    router.push('me', speech());
+    await until(() => router.provider === null, 'both down');
+    router.push('me', speech());
+    await router.flush('me'); // the speaker paused while there was no connection
+    dg.reject = sm.reject = 0;
+    await until(() => router.provider === 'deepgram', 'back by itself');
+    assert.strictEqual(changes.at(-1).error, null, 'the error is cleared');
+    await until(() => dg.conns[0]?.frames.length === 2, 'the speech in between is sent');
+    await router.flush('me');
+    assert.strictEqual(lines.length, 1);
+    dg.reject = sm.reject = 503;
+    await router.close();
+    const n = changes.length;
+    await sleep(400);
+    assert.strictEqual(changes.length, n, 'no more tries after close');
+    console.log('6. both down → back by itself');
+  }
+
+  // 7. A line that has arrived isn't replayed into the next provider, however long the speaker goes on.
+  {
+    reset();
+    const { router, lines } = setup(['deepgram', 'speechmatics']);
+    for (let i = 0; i < 20; i++) router.push('me', speech(16000));
+    await until(() => dg.conns[0]?.frames.length === 20, 'audio on Deepgram');
+    dg.conns[0].ws.send(JSON.stringify({ type: 'Results', is_final: true, channel: { alternatives: [{ transcript: 'First part.' }] } }));
+    await until(() => lines.length === 1, 'the first line');
+    dg.conns[0].ws.close(1008);
+    await until(() => sm.conns[0]?.frames.length === 5, 'only the last 5 s replayed');
+    await router.close();
+    console.log('7. finished lines are not replayed');
   }
 
   dg.stop();

@@ -93,6 +93,7 @@
     <div id="toolbar">
       <button class="chip" id="smart" type="button" aria-pressed="false" title="Extra reasoning before answering" tabindex="-1">Smart</button>
       <button class="chip" id="modeChip" type="button" aria-label="Choose mode" tabindex="-1">General ▾</button>
+      <button class="chip" id="service" type="button" aria-label="Chat service" tabindex="-1"></button>
       <button class="chip" id="moreBtn" type="button" aria-label="Open more chat actions" tabindex="-1">⋯</button>
       <span id="status"></span>
     </div>
@@ -132,7 +133,7 @@
   const canRewrite = () => !S.isChatRunning && messages.some((m) => m.role === 'assistant' && m.status === 'complete' && m.text);
   const assistPrompt = () => (S?.session ? ASSIST_IN_SESSION : ASSIST);
 
-  function ask(q) { if (!hasError()) doer.send('ask', q); }
+  function ask(q) { doer.send('ask', q); }
   function submit(withScreen = false) {
     const t = $('q').value.trim();
     $('q').value = '';
@@ -141,7 +142,14 @@
     if (withScreen) q.withScreen = true;
     ask(q);
   }
-  const hasError = () => messages.some((m) => m.status === 'error');
+  // The service the next question goes to, and the other one (null if it has no chat set up).
+  const NAMES = { chatgpt: 'ChatGPT', claude: 'Claude' };
+  function services() {
+    const other = S.provider === 'claude' ? 'chatgpt' : 'claude';
+    const both = S.newChatPerSession && S.session ? true : !!(S.chatIds[S.provider] && S.chatIds[other]);
+    const now = (S.onBackup && both) || (!both && !S.chatIds[S.provider] && S.chatIds[other]) ? other : S.provider;
+    return { now: NAMES[now], other: both ? NAMES[now === 'claude' ? 'chatgpt' : 'claude'] : null };
+  }
 
   // ---------- keybind labels
   const pretty = (acc) => acc.replace('CommandOrControl', doer.platform === 'darwin' ? '⌘' : 'Ctrl')
@@ -181,7 +189,7 @@
   function fillReply(box, m) {
     box.replaceChildren();
     if (!m.text && m.status === 'running') return box.append(el('div', 'dot'));
-    if (!m.text && m.status === 'complete') return box.append(el('div', 'plain', 'Nothing to add right now.'));
+    if (!m.text && m.status === 'complete') return box.append(el('div', 'plain', m.error ? 'Stopped.' : 'Nothing to add right now.'));
     if (m.html) box.append(cleanHtml(m.html)); else box.append(el('div', 'plain', m.text));
   }
 
@@ -202,11 +210,18 @@
       }
       const wrap = el('div');
       if (m.status === 'error') {
+        if (m.text) wrap.append(renderReply(m)); // what had arrived before it broke off
         const err = el('div', 'error', 'Doer had trouble responding. Please try again.');
         err.append(el('small', null, m.error));
         const retry = el('button', null, 'Retry'); retry.type = 'button'; retry.onclick = () => doer.send('chat-retry');
         const dismiss = el('button', null, 'Dismiss'); dismiss.type = 'button'; dismiss.onclick = () => doer.send('chat-dismiss-error');
-        err.append(retry, dismiss);
+        // Only on the newest: Retry asks the last question again.
+        if (m === messages.at(-1)) {
+          err.append(retry);
+          const { other } = services();
+          if (other) { const b = el('button', null, `Ask ${other}`); b.type = 'button'; b.onclick = () => doer.send('switch-service', { retry: true }); err.append(b); }
+        }
+        err.append(dismiss);
         wrap.append(err);
         return wrap;
       }
@@ -261,14 +276,17 @@
     $('sendBtn').title = `${parts.length ? `Submit using ${parts.join(' + ')}` : 'Submit'} (Enter)`;
     $('screenBtn').title = `Submit with a screenshot of your screen (${pretty(S.shortcuts.askWithScreen)})`;
     $('screenBtn').hidden = S.screenshotMode === 'always';
-    $('sendBtn').disabled = $('screenBtn').disabled = hasError();
+    const sv = services();
+    $('service').textContent = sv.now + (sv.other ? ' ⇄' : '');
+    $('service').disabled = !sv.other;
+    $('service').title = sv.other ? `Questions go to ${sv.now}. Click to use ${sv.other} instead.` : `Questions go to ${sv.now}`;
 
     renderLive();
 
     const actions = [assistPrompt(), ...QUICK];
     $('actions').replaceChildren(...actions.flatMap((a, i) => {
       const b = el('button', null, `${a.icon ?? '✦'} ${a.display}`);
-      b.type = 'button'; b.tabIndex = -1; b.disabled = hasError() || (a.rewrite && !canRewrite());
+      b.type = 'button'; b.tabIndex = -1; b.disabled = !!a.rewrite && !canRewrite();
       b.onclick = () => ask({ display: a.display, text: a.text, withScreen: !!a.withScreen, rewrite: !!a.rewrite });
       return i < actions.length - 1 ? [b, el('span', null, '·')] : [b];
     }));
@@ -276,7 +294,8 @@
     const st = $('status');
     st.replaceChildren();
     if (S.isChatRunning) st.append(el('span', 'spin'));
-    const msg = S.transcriberStatus || S.audioError;
+    const msg = S.transcriberStatus || S.audioError
+      || (S.shortcutsTaken.length && `Used by another app: ${S.shortcutsTaken.map(pretty).join(', ')}`);
     if (msg) st.append(el('span', null, msg));
     if (S.session) {
       for (const role of ['me', 'them']) {
@@ -376,6 +395,7 @@
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
   });
   $('smart').onclick = () => doer.patch({ smartMode: !S.smartMode });
+  $('service').onclick = () => doer.send('switch-service');
   $('hideChat').onclick = () => doer.patch({ showChat: false });
 
   doer.on('state', (s) => {

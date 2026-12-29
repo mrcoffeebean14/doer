@@ -116,7 +116,8 @@ function mockServer({ delayStart = 0, rejectStatus = 0 } = {}) {
     const t0 = Date.now();
     await s.flush();
     const waited = Date.now() - t0;
-    assert.ok(waited >= 1400 && waited < 2500, `flush timed out after ${waited} ms`);
+    assert.ok(waited >= 600 && waited < 1400, // no words were waiting
+      `flush timed out after ${waited} ms`);
     s.close();
     wss.close();
   }

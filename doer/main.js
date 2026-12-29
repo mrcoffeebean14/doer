@@ -1,7 +1,7 @@
 // Main process. Mirrors the original's structure: one shared state, and windows/shortcuts/tray derived from it.
 const {
   app, BrowserWindow, globalShortcut, ipcMain, desktopCapturer, screen,
-  Tray, Menu, nativeImage, nativeTheme, clipboard, Notification, safeStorage,
+  Tray, Menu, nativeImage, nativeTheme, clipboard, Notification, safeStorage, dialog,
 } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
@@ -13,7 +13,15 @@ const speechmatics = require('./speechmatics');
 const deepgram = require('./deepgram');
 const sttRouter = require('./stt-router');
 // Rust (native/): speaker + mic recording with echo removal, meeting detection, capture-hiding check. Windows only.
-const native = require('./native/doer-native.node');
+let native;
+try {
+  native = require('./native/doer-native.node');
+} catch (e) { // say why, rather than an app that "doesn't open"
+  dialog.showErrorBox('Doer can’t start', `A part of Doer could not be loaded. Install it again from github.com/mrcoffeebean14/doer/releases, `
+    + `and if that doesn’t help, install Microsoft’s “Visual C++ Redistributable (x64)”.\n\n${e.message}`);
+  app.exit(1);
+  return;
+}
 
 // Doer used to be called Glance. On the first run, move its data (settings, API keys, saved sessions, chat
 // logins) into Doer's folder. Only for the default data folder (tests use their own), and before the
@@ -36,11 +44,22 @@ if (!app.requestSingleInstanceLock()) { app.quit(); return; }
 
 const USER_DATA = app.getPath('userData');
 const STATE_FILE = path.join(USER_DATA, 'state.json');
+const LOG_FILE = path.join(USER_DATA, 'doer.log');
 const SESSIONS_DIR = path.join(USER_DATA, 'sessions');
 const MODELS_DIR = path.join(USER_DATA, 'models'); // Silero VAD
 const PRELOAD = path.join(__dirname, 'preload.js');
 const PRODUCT = 'Doer';
 const APP_ICON = path.join(__dirname, 'assets', 'icon.png');
+
+// ---------------------------------------------------------------- log
+// What went wrong and when, to find out afterwards (and to attach to a bug report). Never what was said or asked.
+try { if (fs.statSync(LOG_FILE).size > 1e6) fs.renameSync(LOG_FILE, `${LOG_FILE}.old`); } catch {}
+function log(what, detail = '') {
+  try { fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} ${app.getVersion()} ${what} ${detail}\n`); } catch {}
+}
+// An unexpected error is logged, and Doer carries on: Electron's default is an error box over the meeting.
+process.on('uncaughtException', (e) => { console.error(e); log('uncaught', e.stack); });
+process.on('unhandledRejection', (e) => { console.error(e); log('unhandled', e?.stack ?? e); });
 
 // ---------------------------------------------------------------- state
 const DEFAULT_SHORTCUTS = {
@@ -57,9 +76,10 @@ const DEFAULT_SHORTCUTS = {
   scrollDown: 'CommandOrControl+Shift+Down',
 };
 const PERSISTED = {
-  // provider: the main chat service. chatIds: the chat each service posts into; if the main one fails before
-  // answering, the question goes to the other (if it has a chat). chatId = chatIds[provider], kept for old data.
+  // provider: the main chat service. chatIds: the chat each service posts into. chatId = chatIds[provider], kept
+  // for old data.
   provider: 'chatgpt', chatIds: { chatgpt: '', claude: '' }, chatId: '',
+  autoSwitch: false, // the main service fails: ask the other one by itself, rather than offering to
   newChatPerSession: false, // each session starts new chats instead of using chatIds
   isInvisible: false, noFocusWhenInvisible: false, isAmbientEnabled: false, hideChatHidesControlWindow: false,
   // 'on-demand': a screenshot goes out only with the 📷 button / askWithScreen shortcut. 'always': with every question.
@@ -84,12 +104,19 @@ const RUNTIME = {
   chatWindowIsExpanded: false, isChatMoreMenuOpen: false, isChatModesMenuOpen: false,
   isChatRunning: false, isRecordingShortcut: false, isCapturingScreenshot: false,
   session: null, showSessionInactivityModal: false, transcriberStatus: null,
+  onBackup: false, // questions go to the other chat service for now, not the main one
+  shortcutsTaken: [], // shortcuts another app already uses, so they do nothing here
   audioError: null, captureLeak: false, activeSttProvider: null, // the provider transcribing right now
   deepgramEnvKey: !!process.env.DEEPGRAM_API_KEY, speechmaticsEnvKey: !!process.env.SPEECHMATICS_API_KEY,
 };
 
 const readJson = (f, fallback) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fallback; } };
-let state = { ...PERSISTED, ...readJson(STATE_FILE, {}), ...RUNTIME };
+const savedState = readJson(STATE_FILE, null);
+if (!savedState && fs.existsSync(STATE_FILE)) { // damaged: keep it, so the settings in it can be rescued
+  log('state.json unreadable');
+  try { fs.copyFileSync(STATE_FILE, `${STATE_FILE}.bad`); } catch {}
+}
+let state = { ...PERSISTED, ...savedState, ...RUNTIME };
 state.shortcuts = { ...DEFAULT_SHORTCUTS, ...state.shortcuts };
 state.chatIds = { ...PERSISTED.chatIds, ...state.chatIds };
 if (state.chatId && !state.chatIds[state.provider]) state.chatIds[state.provider] = state.chatId; // from before chatIds
@@ -104,14 +131,28 @@ function openKey(k) {
 const KEYS = ['deepgramApiKey', 'speechmaticsApiKey'];
 const apiKey = (provider) => state[`${provider}ApiKey`] || process.env[`${provider.toUpperCase()}_API_KEY`] || '';
 
+// Written to a second file and swapped in, so a crash halfway never leaves half a file.
+function writeFile(file, text) {
+  try {
+    fs.writeFileSync(`${file}.tmp`, text);
+    fs.renameSync(`${file}.tmp`, file);
+    return true;
+  } catch (e) { log('write failed', `${path.basename(file)} ${e.message}`); return false; }
+}
+
+let settingsWritten = '';
 function patch(p) {
   state = { ...state, ...p };
   state.chatId = state.chatIds[state.provider] ?? '';
   if (!state.showChat) Object.assign(state, { isChatMoreMenuOpen: false, isChatModesMenuOpen: false });
   if (!state.session) state.showSessionInactivityModal = false;
-  const saved = Object.fromEntries(Object.keys(PERSISTED).map((k) => [k, state[k]]));
-  for (const k of KEYS) saved[k] = sealKey(state[k]);
-  fs.writeFileSync(STATE_FILE, JSON.stringify(saved, null, 2));
+  // Only when a setting changed (most patches are transcript lines). Compared unsealed: sealing never repeats itself.
+  const settings = Object.fromEntries(Object.keys(PERSISTED).map((k) => [k, state[k]]));
+  const text = JSON.stringify(settings);
+  if (text !== settingsWritten) {
+    for (const k of KEYS) settings[k] = sealKey(state[k]);
+    if (writeFile(STATE_FILE, JSON.stringify(settings, null, 2))) settingsWritten = text;
+  }
   update();
 }
 
@@ -143,7 +184,15 @@ function createWindows() {
   dashboard.on('close', (e) => { if (!quitting) { e.preventDefault(); patch({ showDashboard: false }); } });
 
   const pages = [[control, 'control.html'], [chat, 'chat.html'], [dashboard, 'dashboard.html']];
-  Promise.all(pages.map(([w, file]) => w.loadFile(path.join(__dirname, file)))).then(() => { loaded = true; update(); });
+  Promise.all(pages.map(([w, file]) => w.loadFile(path.join(__dirname, file)))).then(() => { loaded = true; update(); })
+    .catch((e) => { log('windows', e.message); dialog.showErrorBox('Doer can’t start', e.message); app.exit(1); });
+  // A window whose page crashed comes back by itself: it reads the state and the messages again as it loads.
+  for (const [w, file] of pages) {
+    w.webContents.on('render-process-gone', (_e, d) => {
+      log('window crashed', `${file} ${d.reason}`);
+      if (!quitting && d.reason !== 'clean-exit') setTimeout(() => { if (!w.isDestroyed()) w.webContents.reload(); }, 500);
+    });
+  }
 }
 
 function setVisible(w, on) {
@@ -209,7 +258,7 @@ function sizeChat() {
 }
 
 function updateWindows() {
-  if (!loaded) return;
+  if (!loaded || control.isDestroyed()) return;
   const protect = state.isInvisible || state.isCapturingScreenshot;
   const focusable = !(state.isInvisible && state.noFocusWhenInvisible);
   for (const w of [control, chat]) {
@@ -265,6 +314,7 @@ function updateShortcuts() {
     toggleVisibility: active, ask: chatOn, askWithScreen: chatOn, clear: chatOn, toggleSession: loaded,
     moveUp: active, moveDown: active, moveLeft: active, moveRight: active, scrollUp: chatOn, scrollDown: chatOn,
   };
+  const taken = [];
   for (const key of Object.keys(SHORTCUT_ACTIONS)) {
     const want = enabled[key] ? state.shortcuts[key] : null;
     if (registered[key] === want) continue;
@@ -272,9 +322,11 @@ function updateShortcuts() {
     registered[key] = null;
     try {
       if (want && globalShortcut.register(want, SHORTCUT_ACTIONS[key])) registered[key] = want;
-      else if (want) console.warn(`Shortcut ${want} is taken by another app`);
-    } catch { console.warn(`Invalid shortcut: ${want}`); }
+      else if (want) taken.push(want);
+    } catch { taken.push(want); }
   }
+  // Tried again at every update, so one that comes free starts working. Set directly: update() broadcasts next.
+  if (String(taken) !== String(state.shortcutsTaken)) { state.shortcutsTaken = taken; if (taken.length) log('shortcuts taken', taken); }
 }
 
 // ---------------------------------------------------------------- tray
@@ -346,6 +398,7 @@ function startSession() {
   resetChatRouting();
   emitMessages();
   patch({
+    onBackup: state.onBackup && !state.autoSwitch, // one you chose yourself stays
     session: {
       id: crypto.randomUUID(), createdAt: Date.now(), modeId: state.activeModeId,
       language: state.transcriptionLanguage, quality: state.transcriptionQuality, transcript: [],
@@ -366,13 +419,30 @@ function startSession() {
     onPartial: (role, text) => state.session?.id === session.id
       && [chat, dashboard].forEach((w) => send(w, 'transcript-partial', { role, text })),
     // Without any key the session still runs (asking about the screen works), just with no transcript.
-    onChange: (change) => state.session?.id === session.id
-      && patch({ activeSttProvider: change.provider, transcriberStatus: describeProviderChange(change) }),
+    onChange: (change) => {
+      if (state.session?.id !== session.id) return;
+      if (change.error) log('transcription', `${change.error.message} -> ${change.provider}`);
+      patch({ activeSttProvider: change.provider, transcriberStatus: describeProviderChange(change) });
+    },
   });
   syncAudio();
   vad.loadVad(MODELS_DIR).catch((e) => patch({ transcriberStatus: `Speech detection failed to load: ${e.message}` }));
   warmChat();
   bumpActivity();
+  clearInterval(saveTimer);
+  saveTimer = setInterval(saveSession, 20000); // so a crash loses seconds, not the meeting
+}
+
+let saveTimer = null;
+function saveSession() {
+  const s = state.session;
+  if (!s) return;
+  const mode = state.modes.find((m) => m.id === s.modeId);
+  try { fs.mkdirSync(SESSIONS_DIR, { recursive: true }); } catch {}
+  writeFile(path.join(SESSIONS_DIR, `${s.id}.json`), JSON.stringify({
+    ...s, endedAt: Date.now(), modeName: mode?.name ?? 'General',
+    messages: messages.filter((m) => m.status !== 'running').map(({ screenshot, ...m }) => m),
+  }, null, 2));
 }
 
 // ---------------------------------------------------------------- audio → transcript
@@ -399,8 +469,10 @@ function cloudProviders({ language, quality }) {
 function describeProviderChange({ provider, error, skipped }) {
   const label = (p) => PROVIDER_LABELS[p];
   if (!provider) {
+    // No connection (stt-router.js keeps the last minute of speech and keeps trying). The details are in the log.
+    if (error?.code === 1006 || error?.type === 'network') return 'No connection for the transcript. Reconnecting…';
     return error
-      ? `${error.message}. No other transcription provider is available, so the transcript has stopped.`
+      ? `${error.message}. The transcript is paused; trying again…`
       : 'Add a Deepgram or Speechmatics API key in Audio Settings to get a transcript.';
   }
   if (error) return `${error.message}. Switched to ${label(provider)}.`;
@@ -463,7 +535,8 @@ function syncAudio({ restart = false } = {}) {
 function drainAudio() {
   if (!audioTimer) return;
   const { me, them, error } = native.read();
-  if (error && error !== state.audioError) patch({ audioError: error });
+  // null once recording works again (native reopens the device by itself, see capture.rs).
+  if ((error ?? null) !== state.audioError) { log('audio', error ?? 'recovered'); patch({ audioError: error ?? null }); }
   if (me.length) { listening?.push('me', me); micTest?.push('me', me); }
   if (them.length) listening?.push('them', them);
 }
@@ -474,7 +547,8 @@ function drainAudio() {
 async function catchUpAudio() {
   const since = Date.now();
   drainAudio();
-  await listening?.flush();
+  // Never longer than this: a question must go out even if speech detection or the transcription hangs.
+  await Promise.race([listening?.flush(), new Promise((r) => setTimeout(r, 2000))]);
   markCut(since);
 }
 
@@ -486,17 +560,12 @@ async function endSession() {
   listening = null;
   syncAudio();
   // Let the provider deliver the last words (at most a few seconds) and close its connections.
-  await done?.close();
+  try { await done?.close(); } catch (e) { log('closing transcription', e.message); }
   ending = false;
-  const s = state.session;
-  fs.mkdirSync(SESSIONS_DIR, { recursive: true });
-  const mode = state.modes.find((m) => m.id === s.modeId);
-  fs.writeFileSync(path.join(SESSIONS_DIR, `${s.id}.json`), JSON.stringify({
-    ...s, endedAt: Date.now(), modeName: mode?.name ?? 'General',
-    messages: messages.filter((m) => m.status !== 'running').map(({ screenshot, ...m }) => m),
-  }, null, 2));
+  clearInterval(saveTimer);
+  saveSession();
   clearTimeout(inactivityTimer);
-  patch({ session: null, activeSttProvider: null });
+  patch({ session: null, activeSttProvider: null, transcriberStatus: null });
 }
 
 // ---------------------------------------------------------------- chat
@@ -507,14 +576,13 @@ let running = null, pending = null;
 // delivered there, and the last transcript line sent there. So a chat switched to mid-session gets the mode and
 // the whole transcript, and a chat that has them gets only what's new. Both count only after a send succeeds.
 let sentModes = {}, sentUpTo = {};
-let onBackup = false; // the main service failed this session: the other one goes first until the session ends
 let sessionChats = {}; // newChatPerSession: the chat each service started this session
-function resetChatRouting() { sentModes = {}; sentUpTo = {}; onBackup = false; sessionChats = {}; }
+function resetChatRouting() { sentModes = {}; sentUpTo = {}; sessionChats = {}; }
 
 // The chats to try, in order. A service needs a chat, unless each session starts a new one ('' = new chat).
 function chatTargets() {
   const order = state.provider === 'claude' ? ['claude', 'chatgpt'] : ['chatgpt', 'claude'];
-  if (onBackup) order.reverse();
+  if (state.onBackup) order.reverse();
   const fresh = state.newChatPerSession && !!state.session;
   return order.map((name) => ({ name, chatId: fresh ? sessionChats[name] ?? '' : state.chatIds[name] }))
     .filter((t) => fresh || t.chatId);
@@ -570,9 +638,17 @@ function buildMessage(text, key, withScreen, rewrite = false) {
   return { body, upTo: lines.at(-1)?.createdAt ?? since, modeKey };
 }
 
+// Problems worth one more try with the same service, on a freshly loaded page: only if the question never went out.
+const RETRY = new Set(['selector', 'network', 'crashed', 'upload']);
+// These too, even if it went out: the page is gone and its answer with it. Asking twice beats no answer.
+const RETRY_SENT = new Set(['crashed', 'reloaded']);
+// Problems that won't be gone by the next question.
+const LASTING = new Set(['auth', 'captcha', 'limit']);
+let askToken = null; // { cancelled } of the question being answered
+
 async function ask({ text, display, withScreen = false, rewrite = false }) {
   patch({ chatWindowIsExpanded: true });
-  if (running) { pending = { text, display, withScreen, rewrite }; bridge.cancel(); return; } // newest question wins, like the original
+  if (running) { pending = { text, display, withScreen, rewrite }; cancelAsk(); return; } // newest question wins, like the original
   bumpActivity();
   withScreen ||= state.screenshotMode === 'always';
   const timing = {
@@ -583,27 +659,36 @@ async function ask({ text, display, withScreen = false, rewrite = false }) {
   const reply = { id: crypto.randomUUID(), role: 'assistant', text: '', html: '', status: 'running', timing };
   messages.push(user, reply);
   running = reply;
-  patch({ isChatRunning: true });
-  emitMessages();
+  const token = askToken = { cancelled: false };
+  const stopped = () => { if (token.cancelled) throw Object.assign(new Error('Cancelled'), { cancelled: true }); };
   try {
+    patch({ isChatRunning: true });
+    emitMessages();
     const targets = chatTargets();
     if (!targets.length) throw new Error(`No chat connected. Open ${PRODUCT} settings → AI chat and paste a chat link.`);
+    const heard = catchUpAudio().catch((e) => log('catch-up', e.message)); // while the screenshot is taken and uploaded
     const image = withScreen ? await screenshot() : null; // the screen as it is when you ask
     if (image) { user.screenshot = image.resize({ width: 480 }).toDataURL(); emitMessages(); }
-    await catchUpAudio();
-    for (let i = 0; ; i++) {
+    for (let i = 0, tries = 1; ;) {
+      stopped();
       const t = targets[i], p = bridge.PROVIDERS[t.name];
-      // A rewrite in a chat that didn't write the answer (switched service, new chat) gets the answer's text too.
-      const answer = rewrite && messages.findLast((m) => m.role === 'assistant' && m.status === 'complete' && m.text);
-      const elsewhere = answer && answer.chatKey !== chatKey(t.name, t.chatId);
-      const question = elsewhere ? `${text}\n\nThe answer to rewrite:\n<answer>\n${answer.text}\n</answer>` : text;
-      const { body, upTo, modeKey } = buildMessage(question, chatKey(t.name, t.chatId), withScreen, rewrite);
-      Object.assign(timing, { builtAt: Date.now(), promptChars: body.length, provider: t.name });
-      user.transcriptUpTo = upTo;
+      timing.provider = t.name;
+      let built = null, sent = false;
+      const build = async () => {
+        await heard;
+        // A rewrite in a chat that didn't write the answer (switched service, new chat) gets the answer's text too.
+        const answer = rewrite && messages.findLast((m) => m.role === 'assistant' && m.status === 'complete' && m.text);
+        const elsewhere = answer && answer.chatKey !== chatKey(t.name, t.chatId);
+        const question = elsewhere ? `${text}\n\nThe answer to rewrite:\n<answer>\n${answer.text}\n</answer>` : text;
+        built = buildMessage(question, chatKey(t.name, t.chatId), withScreen, rewrite);
+        Object.assign(timing, { builtAt: Date.now(), promptChars: built.body.length });
+        user.transcriptUpTo = built.upTo;
+        return built.body;
+      };
       try {
         const r = await bridge.send({
-          provider: p, chatId: t.chatId, text: body, image,
-          onSent: () => { timing.sentAt = Date.now(); },
+          provider: p, chatId: t.chatId, text: build, image,
+          onSent: () => { sent = true; timing.sentAt = Date.now(); },
           onUpdate: (u) => {
             if (timing.firstWordAt === null && u.text) timing.firstWordAt = Date.now();
             Object.assign(reply, u);
@@ -617,37 +702,50 @@ async function ask({ text, display, withScreen = false, rewrite = false }) {
         // Only now does this chat count as having the mode and these lines (a new chat: under the ID it got).
         if (!t.chatId && r.chatId) sessionChats[t.name] = r.chatId;
         const key = chatKey(t.name, t.chatId || r.chatId);
-        sentModes[key] = modeKey;
-        sentUpTo[key] = upTo; // unchanged by a rewrite (no lines sent): the next question still gets them
+        sentModes[key] = built.modeKey;
+        sentUpTo[key] = built.upTo; // unchanged by a rewrite (no lines sent): the next question still gets them
         Object.assign(reply, { text: r.text, html: r.html, status: 'complete', chatKey: key });
         break;
       } catch (e) {
-        // Switch to the other service only for a recognised problem (e.code), and only before any answer text
-        // arrived: otherwise two half-answers would mix. Then stay on it for the rest of the session.
+        if (!e.cancelled) log('ask failed', `${t.name} ${e.code ?? '-'} try ${tries} screen=${withScreen} sent=${sent} after ${Date.now() - timing.askedAt} ms: ${e.message}`);
+        if (e.cancelled || reply.text) throw e; // two half-answers would mix
+        if ((RETRY_SENT.has(e.code) || (!sent && RETRY.has(e.code))) && tries < 2) { tries++; continue; }
+        // The other service, only if you turned that on, and only for a recognised problem (e.code). For one that
+        // lasts (logged out, a limit) the next questions go there too; otherwise they try the main one again.
         const next = targets[i + 1];
-        if (!e.code || e.cancelled || reply.text || !next) throw e;
+        if (!state.autoSwitch || !e.code || !next) throw e;
         timing.failedOver = true;
         timing.problem = e.code;
-        onBackup = next.name !== state.provider;
+        if (LASTING.has(e.code)) patch({ onBackup: next.name !== state.provider });
         reply.note = `${e.message} Asked ${bridge.PROVIDERS[next.name].name} instead.`;
         emitMessages();
+        i++; tries = 1;
       }
     }
   } catch (e) {
     timing.finishedAt ??= Date.now();
-    timing.problem = e.code ?? timing.problem; // auth | captcha | limit | selector | network | unknown_stall
+    timing.problem = e.code ?? timing.problem; // see PROBLEMS in chat-bridge.js
+    if (!e.code && !e.cancelled) log('ask', e.stack);
     if (e.code === 'selector' && app.isPackaged) bridge.updateSelectors(USER_DATA); // a fix may be published
     Object.assign(reply, { status: e.cancelled ? 'complete' : 'error', error: e.message });
+  } finally { // whatever happened, the next question can be asked
+    running = null;
+    askToken = null;
+    patch({ isChatRunning: false });
+    emitMessages();
+    bumpActivity();
+    if (pending) { const p = pending; pending = null; ask(p); }
   }
-  running = null;
-  patch({ isChatRunning: false });
-  emitMessages();
-  bumpActivity();
-  if (pending) { const p = pending; pending = null; ask(p); }
+}
+
+// The question being answered: also one not handed to the chat page yet (taking the screenshot).
+function cancelAsk() {
+  if (askToken) askToken.cancelled = true;
+  bridge.cancel();
 }
 
 function clearChat() {
-  if (running) bridge.cancel();
+  if (running) cancelAsk();
   pending = null;
   messages = [];
   resetChatRouting();
@@ -692,7 +790,7 @@ ipcMain.handle('patch-state', (_e, p) => {
   if (clean.showSessionInactivityModal === false) bumpActivity();
   const audioChanged = ['micDeviceId', 'outputDeviceId', 'micProcessing'].some((k) => k in clean && clean[k] !== state[k]);
   const chatChanged = ['chatIds', 'provider', 'newChatPerSession'].some((k) => k in clean && JSON.stringify(clean[k]) !== JSON.stringify(state[k]));
-  if (chatChanged) onBackup = false; // a new setup gets a fresh try with the main service
+  if (chatChanged) clean.onBackup = false; // a new setup gets a fresh try with the main service
   const keysChanged = KEYS.some((k) => k in clean && clean[k] !== state[k]);
   patch(clean);
   if (audioChanged) syncAudio({ restart: true });
@@ -702,12 +800,19 @@ ipcMain.handle('patch-state', (_e, p) => {
 });
 ipcMain.handle('get-messages', () => messages);
 ipcMain.on('ask', (_e, q) => ask(q));
-ipcMain.on('chat-retry', () => {
+function retryLast() {
   const i = messages.findLastIndex((m) => m.role === 'user');
   if (i < 0 || running) return;
   const { text, display, withScreen, rewrite } = messages[i];
   messages = messages.slice(0, i);
   ask({ text, display, withScreen, rewrite });
+}
+ipcMain.on('chat-retry', retryLast);
+// The other chat service, from now on (until switched back, or the chat settings change). retry: ask it again too.
+ipcMain.on('switch-service', (_e, { retry } = {}) => {
+  if (chatTargets().length < 2) return;
+  patch({ onBackup: !state.onBackup });
+  if (retry) retryLast(); else warmChat();
 });
 ipcMain.on('clear-chat', () => clearChat());
 ipcMain.on('chat-dismiss-error', () => {
@@ -795,9 +900,10 @@ app.whenReady().then(() => {
   // Updates come from GitHub Releases (see "build" in package.json); only an installed build can update.
   // Page selector fixes for the chat sites, published between releases (see chat-bridge updateSelectors).
   if (app.isPackaged) {
-    const check = () => { autoUpdater.checkForUpdatesAndNotify().catch(() => {}); bridge.updateSelectors(USER_DATA); };
+    // Not during a session: a 170 MB download would take the call's bandwidth, and its notification shows on screen.
+    const check = () => { if (state.session) return; autoUpdater.checkForUpdatesAndNotify().catch(() => {}); bridge.updateSelectors(USER_DATA); };
     check();
-    setInterval(check, 6 * 3600e3);
+    setInterval(check, 3600e3);
   }
 });
 app.on('second-instance', () => openDashboard());

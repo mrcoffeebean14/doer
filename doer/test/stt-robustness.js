@@ -123,7 +123,7 @@ const audio = (samples = 1600, val = 0.15) => new Float32Array(samples).fill(val
       onChange: (c) => changes.push(c),
     });
 
-    // Both speakers talk simultaneously; push >15 s (20 s = 20 chunks of 16000) to "them" to test MAX_REPLAY cap.
+    // Both speakers talk simultaneously; push >60 s (70 s = 70 chunks of 16000) to "them" to test MAX_REPLAY cap.
     router.push('me', audio(1600));
     await until(() => dg.conns.length === 1 && dg.conns[0].frames.length === 1, 'me connected');
     const meConn = dg.conns[0];
@@ -136,9 +136,9 @@ const audio = (samples = 1600, val = 0.15) => new Float32Array(samples).fill(val
     themConn.ws.send(JSON.stringify({ type: 'Results', is_final: false, channel: { alternatives: [{ transcript: 'Wait a' }] } }));
     await until(() => partials.some((p) => p.role === 'me' && p.text === 'I think') && partials.some((p) => p.role === 'them' && p.text === 'Wait a'), 'concurrent partials');
 
-    // Push 19 more 1 s chunks to "them" (20 s total) so pending['them'] exceeds MAX_REPLAY (15 s = 240000 samples)
-    for (let i = 0; i < 19; i++) router.push('them', audio(16000));
-    await until(() => themConn.frames.length === 20, 'all 20 chunks sent to dg them');
+    // Push 69 more 1 s chunks to "them" (70 s total) so pending['them'] exceeds MAX_REPLAY (60 s)
+    for (let i = 0; i < 69; i++) router.push('them', audio(16000));
+    await until(() => themConn.frames.length === 70, 'all 70 chunks sent to dg them');
 
     // Selective flush('me') finishes 'me' and clears me's replay buffer, leaving 'them' intact!
     await router.flush('me');
@@ -150,11 +150,11 @@ const audio = (samples = 1600, val = 0.15) => new Float32Array(samples).fill(val
     // Partials for both roles on deepgram should have been cleared on switch
     assert.ok(partials.some((p) => p.role === 'them' && p.text === '' && p.provider === 'deepgram'), 'old provider partials cleared');
     // Only "them" had un-flushed audio, so only "them" opens a Speechmatics connection on failover;
-    // stt-router replays up to MAX_REPLAY (15 s) and speechmatics.js buffers up to MAX_BUFFER (5 s) pre-handshake.
-    await until(() => sm.conns.length === 1 && sm.conns[0].frames.length === 5, 'speechmatics connection for replayed them');
+    // stt-router replays up to MAX_REPLAY (60 s), which speechmatics.js holds until its handshake is done.
+    await until(() => sm.conns.length === 1 && sm.conns[0].frames.length === 60, 'speechmatics connection for replayed them');
     await sleep(100);
     assert.strictEqual(sm.conns.length, 1, 'flushed role must not open a connection or replay stale audio');
-    assert.strictEqual(sm.conns[0].frames.length, 5, 'bounded replay fits Speechmatics 5 s pre-handshake buffer');
+    assert.strictEqual(sm.conns[0].frames.length, 60, 'the last 60 s are replayed');
 
     await router.flush('them');
     assert.ok(lines.some((l) => l.role === 'them' && l.provider === 'speechmatics'), 'them finished on fallback');

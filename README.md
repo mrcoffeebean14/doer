@@ -26,7 +26,8 @@ Doer has three layers.
 In AI chat settings, pick the main service (ChatGPT or Claude), and for each service you use, log in (inside Doer) and paste the link of the chat Doer should post into. Anything written at the top of that chat applies to every answer.
 
 - **Log in with email**, not "Continue with Google": Google refuses sign-ins inside apps' built-in browsers ("This browser or app may not be secure"), and Doer then says so. If your account only ever used Google, set a password with "Forgot password" on the login page first.
-- **Switching:** if the main service fails before answering (logged out, captcha, limit reached, page changed, no response within 15 s), the question goes to the other service, if it has a chat link, with a note in the chat window. Later questions go there too until the session ends. The chat switched to gets your mode and the whole transcript so far.
+- **Switching:** questions stay with your main service. If it fails, Doer says why and offers a button to ask the other one; the chat window always shows which service is answering, and clicking its name switches. To have Doer switch by itself, turn on Settings → AI chat → Switch services automatically.
+- **Screenshots:** a question with a screenshot goes out only once the picture has really been uploaded. If it can't be, Doer says so instead of sending the question without it.
 - **Humanize:** the ✍ Humanize button next to Follow-up questions and Recap asks the chat to rewrite its last answer so it sounds natural, the way you'd say it aloud. The new version appears under the original. Free: it's one more message in your chat.
 - **New chat for each session** (optional): each session starts new chats instead of using the links, with your mode sent first.
 - **Answer speed:** the Sessions page shows the median and slowest time to first words and to a finished answer; each answer in a session shows its own.
@@ -41,7 +42,8 @@ In Audio Settings, choose the primary provider (Deepgram or Speechmatics) and ad
 - **Models:** Deepgram uses Nova-3. Speechmatics uses Standard or Enhanced, following the accuracy setting.
 - **Other person missing?** Set Audio Settings → Speaker / Output Source to the device your call app plays through. Teams and other call apps often use Windows' default communications device.
 - **Connections:** a session uses two connections (you + them), which is Speechmatics' free-plan limit, so Test Microphone can't transcribe while a session runs.
-- **Model download:** the VAD model (about 2 MB) is downloaded on first use.
+- **Speech detection model:** included (Silero VAD, about 2 MB, MIT licence); nothing is downloaded.
+- **When something goes wrong:** `%APPDATA%\doer\doer.log` lists errors with their time. It never contains your questions, answers or transcript, so it can be attached to a bug report.
 
 ## Run
 
