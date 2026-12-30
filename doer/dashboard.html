@@ -216,7 +216,9 @@
               onChange: (e) => patch({ chatIds: { ...S.chatIds, [key]: e.target.value } }) }),
             h('button', { class: 'btn', onClick: () => doer.send('login', key) }, 'Log in…')))),
       settingRow('New chat for each session', 'Each session starts new chats instead of using the links above, with your mode sent first. Adds one chat per session to your chat list. Questions outside a session still use the links.',
-        sw(S.newChatPerSession, () => patch({ newChatPerSession: !S.newChatPerSession }), 'New chat for each session'))],
+        sw(S.newChatPerSession, () => patch({ newChatPerSession: !S.newChatPerSession }), 'New chat for each session')),
+      settingRow('Switch services automatically', 'If your main chat service fails, ask the other one without asking you first. Off: Doer shows what went wrong and a button to ask the other one. It hasn’t seen your main chat, so its answers may differ.',
+        sw(S.autoSwitch, () => patch({ autoSwitch: !S.autoSwitch }), 'Switch services automatically'))],
     shortcuts: () => [h('h1', null, 'Keyboard shortcuts'),
       h('p', { class: 'sub' }, 'Doer works with these easy to remember commands. Click any of the keybinds to edit.'),
       SHORTCUTS.map(([key, label]) => settingRow(label, null, h('button', {

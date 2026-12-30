@@ -6,14 +6,26 @@
 //
 // providers: [{ name, label, apiKey, create({ apiKey, onTranscript, onError }) → stream }], in order, where a
 // stream has push(Float32Array) / flush() / close() (see deepgram.js, speechmatics.js).
+// When every provider has failed, they're tried again from the first after a few seconds, for as long as the session
+// lasts: a dropped connection mustn't end the transcript. The speech in between is kept (the last MAX_REPLAY).
 // onPartial(role, text, provider): the unfinished words of the line being spoken ('' once it's a line).
-// onChange({ provider, from, error, skipped }): the active provider changed (provider null: none left).
+// onChange({ provider, from, error, skipped }): the active provider changed (provider null: none right now).
 
-const MAX_REPLAY = 16000 * 15; // samples of the current utterance kept per role for replay
+const MAX_REPLAY = 16000 * 60; // samples kept per role for replay: the current utterance, or what was said while offline
 
-function createRouter({ providers, roles, onLine, onPartial = () => {}, onChange = () => {} }) {
-  let list = providers, index = -1, active = null, streams = {}, generation = 0;
+const OVERLAP = 16000 * 5; // kept once a line has arrived: what came after it, so a replay doesn't repeat the line
+const RETRY_MS = [2000, 5000, 10000, 20000, 30000];
+const OFFLINE_MS = 3000; // a lost connection may be back any moment; a rejected key or used-up quota won't be
+
+function createRouter({ providers, roles, onLine, onPartial = () => {}, onChange = () => {}, retryMs = RETRY_MS }) {
+  let list = providers, index = -1, active = null, streams = {}, generation = 0, retry = null, failures = 0, closed = false;
   const pending = Object.fromEntries(roles.map((r) => [r, []])); // speech sent since the last utterance ended
+
+  function trim(role, max) {
+    const p = pending[role];
+    let total = p.reduce((n, c) => n + c.length, 0);
+    while (total > max && p.length > 1) total -= p.shift().length;
+  }
 
   function closeAll() {
     const old = Object.values(streams);
@@ -33,7 +45,7 @@ function createRouter({ providers, roles, onLine, onPartial = () => {}, onChange
       active = p.name;
       streams = Object.fromEntries(roles.map((role) => [role, p.create({
         apiKey: p.apiKey,
-        onTranscript: (text) => onLine(role, text, p.name),
+        onTranscript: (text) => { failures = 0; trim(role, OVERLAP); onLine(role, text, p.name); },
         onPartial: (text) => { if (gen === generation) onPartial(role, text, p.name); },
         // Both roles can fail at once (same key, same quota): only the first error of this generation counts.
         onError: (e) => { if (gen === generation) advance(e); },
@@ -44,7 +56,13 @@ function createRouter({ providers, roles, onLine, onPartial = () => {}, onChange
     }
     active = null;
     onChange({ provider: null, from, error, skipped });
+    if (!error || closed) return;
+    const wait = retryMs[Math.min(failures++, retryMs.length - 1)];
+    const offline = error.code === 1006 || error.type === 'network';
+    retry = setTimeout(restart, offline ? Math.min(wait, OFFLINE_MS) : wait);
   }
+
+  function restart() { clearTimeout(retry); index = -1; active = null; advance(); }
 
   advance();
 
@@ -52,10 +70,8 @@ function createRouter({ providers, roles, onLine, onPartial = () => {}, onChange
     get provider() { return active; },
 
     push(role, chunk) {
-      const p = pending[role];
-      p.push(chunk);
-      let total = p.reduce((n, c) => n + c.length, 0);
-      while (total > MAX_REPLAY && p.length > 1) total -= p.shift().length;
+      pending[role].push(chunk);
+      trim(role, MAX_REPLAY);
       streams[role]?.push(chunk);
     },
 
@@ -63,16 +79,17 @@ function createRouter({ providers, roles, onLine, onPartial = () => {}, onChange
     async flush(role) {
       const which = role ? [role] : roles;
       await Promise.all(which.map(async (r) => {
-        const sent = pending[r].length;
-        await streams[r]?.flush();
-        pending[r].splice(0, sent);
+        if (!streams[r]) return; // no provider right now: kept for when there is one again
+        const sent = new Set(pending[r]);
+        await streams[r].flush();
+        pending[r] = pending[r].filter((c) => !sent.has(c));
       }));
     },
 
-    close() { generation++; active = null; return closeAll(); },
+    close() { closed = true; clearTimeout(retry); generation++; active = null; return closeAll(); },
 
     // Start over from the first provider, e.g. after a key was changed mid-session.
-    reset(newProviders = list) { list = newProviders; index = -1; active = null; advance(); },
+    reset(newProviders = list) { list = newProviders; failures = 0; restart(); },
   };
 }
 

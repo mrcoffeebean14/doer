@@ -12,6 +12,14 @@
      ?ignoreclick  clicking Send does nothing (Enter still sends)
      ?nosend       neither clicking nor Enter sends
      ?outofusage   ChatGPT's "You're out of usage" notice, and nothing sends
+     ?upload=<port>  a pasted picture is uploaded to http://127.0.0.1:<port>/upload (Send works meanwhile, like the real sites)
+     ?ignorepaste  the first pasted picture is ignored (a page still starting up)
+     ?leftover     a picture left over from before is in the question box
+     ?reload       the page loads itself again right after sending, with an old answer on it
+     ?nearlimit    a "close to your limit" warning, and a sidebar chat about hitting the rate limit: neither is a limit
+     ?crash        the page's process dies when sending
+     ?slowstart    the answer takes 2 s to begin, with no stop button until then
+     ?outoffree    Claude's "out of free messages" notice, and nothing sends
      ?choice       two answers side by side to choose from, and no new question until one is chosen -->
 <style>.pair { display: flex; flex-direction: row-reverse; } .pair > div { flex: 1; }</style>
 <div id="log"></div>
@@ -33,10 +41,28 @@
   if (flag('history')) document.getElementById('log').insertAdjacentHTML('beforeend', '<div data-message-author-role="assistant">OLD ANSWER</div>');
   if (flag('draft')) { box.textContent = 'OLD DRAFT'; btn.disabled = false; }
   if (flag('outofusage')) document.body.insertAdjacentHTML('beforeend', '<div>You’re out of usage until 5:51 AM</div>');
-  const sends = !flag('nosend') && !flag('outofusage');
+  if (flag('outoffree')) document.body.insertAdjacentHTML('beforeend', '<div role="status">You are out of free messages until 4:40 AM</div>'); // claude.ai, 2026-12-29
+  const sends = !flag('nosend') && !flag('outofusage') && !flag('outoffree');
   let choosing = false; // two answers shown, none chosen yet: no new question
-  let files = 0;
-  box.addEventListener('paste', (e) => { files += e.clipboardData.files.length; e.preventDefault(); });
+  let files = 0, ignore = flag('ignorepaste');
+  const addFile = () => {
+    files++;
+    const b = document.createElement('button');
+    b.setAttribute('aria-label', 'Remove screen.jpg');
+    b.onclick = () => { files--; b.remove(); };
+    box.before(b);
+  };
+  if (flag('leftover')) addFile();
+  if (flag('reload') && sessionStorage.reloaded) document.getElementById('log').insertAdjacentHTML('beforeend', '<div data-message-author-role="assistant">OLD ANSWER</div>');
+  if (flag('nearlimit')) document.body.insertAdjacentHTML('beforeend', '<div>You are close to your usage limit</div><nav><a>You have reached the rate limit: design</a></nav>');
+  box.addEventListener('paste', (e) => {
+    e.preventDefault();
+    if (!e.clipboardData.files.length) return;
+    if (ignore) { ignore = false; return; }
+    addFile();
+    const port = new URLSearchParams(location.search).get('upload');
+    if (port) fetch(`http://127.0.0.1:${port}/upload`, { method: 'POST', mode: 'no-cors', body: 'x' }).catch(() => {});
+  });
   box.addEventListener('input', () => { btn.disabled = !box.textContent.trim(); });
   box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (sends) submit(); } });
   btn.onclick = () => { if (sends && !flag('ignoreclick')) submit(); };
@@ -61,12 +87,20 @@
     const q = box.textContent;
     box.textContent = '';
     btn.disabled = true;
+    const sentFiles = files;
+    document.querySelectorAll('[aria-label^="Remove"]').forEach((b) => b.click());
     if (flag('stall')) return;
+    if (flag('crash')) { for (const a = []; ;) a.push(new Array(1e7).fill(a.length)); }
+    if (flag('reload') && !sessionStorage.reloaded) { sessionStorage.reloaded = 1; setTimeout(() => location.reload(), 100); return; }
+    if (flag('slowstart')) { setTimeout(() => answer(q, sentFiles), 2000); return; }
     if (flag('limit')) {
       document.body.insertAdjacentHTML('beforeend', '<div role="alert">You\'ve reached your usage limit. Try again later.</div>');
       return;
     }
     if (flag('choice') && !choosing && !document.querySelector('.pair')) { choice(q); return; }
+    answer(q, sentFiles);
+  }
+  function answer(q, sentFiles) {
     // Like Claude: a heading for screen readers, then the answer, then (once done) a toolbar with the time.
     // Doer must leave out all but the answer.
     const msg = document.createElement('div');
@@ -77,7 +111,7 @@
     const stop = document.createElement('button');
     stop.dataset.testid = 'stop-button';
     if (!flag('nostop')) document.body.append(stop);
-    const words = `files=${files} you said: ${q}`.split(' ');
+    const words = `files=${sentFiles} you said: ${q}`.split(' ');
     let i = 0;
     const t = setInterval(() => {
       body.textContent += (i ? ' ' : '') + words[i++];

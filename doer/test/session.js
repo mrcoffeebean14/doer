@@ -77,7 +77,7 @@ app.whenReady().then(async () => {
   // A chat switched to mid-session gets the whole transcript so far, not just the lines since the last question.
   const realSend = bridge.send;
   bridge.send = (o) => (o.provider.name === 'ChatGPT' ? Promise.reject(Object.assign(new Error('Logged out.'), { code: 'auth' })) : realSend(o));
-  await dash.webContents.executeJavaScript(`doer.patch({ chatIds: { chatgpt: 'abc', claude: 'cl1' } })`);
+  await dash.webContents.executeJavaScript(`doer.patch({ autoSwitch: true, chatIds: { chatgpt: 'abc', claude: 'cl1' } })`);
   await inChat(`doer.send('ask', { display: 'Q2', text: 'and now?' })`);
   while ((msgs = await inChat(`doer.invoke('get-messages')`)).at(-1)?.status === 'running' || msgs.length < 4) await sleep(200);
   bridge.send = realSend;
@@ -86,7 +86,7 @@ app.whenReady().then(async () => {
 
   // Humanize sends no transcript (the chat rewrites its last answer); the next question still gets the lines.
   const bodies = [];
-  bridge.send = (o) => { bodies.push(o.text); return realSend(o); };
+  bridge.send = (o) => realSend({ ...o, text: async () => { const b = await o.text(); bodies.push(b); return b; } });
   for (const q of [{ display: 'Humanize', text: 'Rewrite your last answer.', rewrite: true }, { display: 'Q3', text: 'and then?' }]) {
     const count = (await inChat(`doer.invoke('get-messages')`)).length;
     await inChat(`doer.send('ask', ${JSON.stringify(q)})`);
@@ -99,7 +99,9 @@ app.whenReady().then(async () => {
   // 3. Layout + saving.
   const c = control.getBounds(), b = chat.getBounds();
   if (!control.isVisible() || !chat.isVisible()) return fail('overlay windows should show during a session');
-  if (Math.abs(b.y - (c.y + c.height + 6)) > 2 || Math.abs(b.x + b.width / 2 - (c.x + c.width / 2)) > 2) return fail('chat should hang under the pill');
+  // Under the pill, or above it with no room below (Ctrl+arrows pressed during the test move it).
+  const near = [c.y + c.height + 6, c.y - 6 - b.height].some((y) => Math.abs(b.y - y) <= 2);
+  if (!near || Math.abs(b.x + b.width / 2 - (c.x + c.width / 2)) > 2) return fail('chat should hang under the pill');
   await dash.webContents.executeJavaScript(`doer.send('end-session')`);
   while ((await state()).session) await sleep(100);
   const list = await dash.webContents.executeJavaScript(`doer.invoke('list-sessions')`);

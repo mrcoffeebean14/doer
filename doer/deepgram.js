@@ -6,8 +6,9 @@ const WebSocket = require('ws');
 
 const ENDPOINT = { url: 'wss://api.deepgram.com/v1/listen' }; // tests point this at a mock server
 const RATE = 16000;
-const MAX_BUFFER = RATE * 5;  // samples held while (re)connecting; older audio is dropped
+const MAX_BUFFER = RATE * 60; // samples held while (re)connecting; older audio is dropped
 const FLUSH_TIMEOUT = 1500;   // flush() never holds an Ask up longer than this
+const FLUSH_QUIET = 700;      // …or than this when no words are waiting: the service then often doesn't answer at all
 const CLOSE_TIMEOUT = 2500;   // close() waits this long for the last words
 const KEEPALIVE_MS = 5000;    // Deepgram closes a socket after ~10 s with no audio and no KeepAlive
 const MAX_DROPS = 3;          // recoverable drops in a row (with no words in between) before giving up
@@ -48,15 +49,15 @@ function createStream({
   let ws = null, open = false, keepAlive = null, lastSent = 0, drops = 0;
   let dead = false, closing = null, finishClose = null;
   let buffer = [], buffered = 0;
-  let text = '', sentSinceFlush = false, flushing = null, flushWaiters = [];
+  let text = '', waiting = false, sentSinceFlush = false, flushing = null, flushWaiters = [];
 
   const emit = () => {
     const t = text.trim();
-    text = '';
+    text = ''; waiting = false;
     if (t) { drops = 0; onTranscript(t); onPartial(''); }
   };
   // The words of the line in progress, as they're heard: finished words not yet in a line + interim ones.
-  const showPartial = (interim = '') => onPartial(`${text} ${interim}`.trim());
+  const showPartial = (interim = '') => { const t = `${text} ${interim}`.trim(); waiting = !!t; onPartial(t); };
   const settleFlush = () => { flushWaiters.splice(0).forEach((r) => r()); flushing = null; };
   const fatal = (reason, extra) => Object.assign(new Error(`Deepgram: ${reason}`), { provider: 'deepgram', ...extra });
 
@@ -158,7 +159,7 @@ function createStream({
       ws.send(JSON.stringify({ type: 'Finalize' }));
       const p = new Promise((resolve) => {
         flushWaiters.push(resolve);
-        setTimeout(() => { emit(); resolve(); }, FLUSH_TIMEOUT);
+        setTimeout(() => { if (flushing !== p) return; emit(); settleFlush(); }, waiting ? FLUSH_TIMEOUT : FLUSH_QUIET);
       });
       flushing = p;
       return p;

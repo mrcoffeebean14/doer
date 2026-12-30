@@ -12,7 +12,7 @@ require('../main');
 
 const byPage = (name) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith(name));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-setTimeout(() => { console.error('FAIL timeout'); app.exit(1); }, 120000);
+setTimeout(() => { console.error('FAIL timeout'); app.exit(1); }, 100000);
 
 app.whenReady().then(async () => {
   try {
@@ -126,9 +126,22 @@ app.whenReady().then(async () => {
     // The main service fails with a recognised problem before answering: the question goes to the other service,
     // whose chat gets the mode (it never had it), and later questions go there first.
     bridge.PROVIDERS.claude = { ...bridge.PROVIDERS.chatgpt, name: 'Claude', url: (id) => `${fakeUrl}#${id}` };
+    // Only if that was turned on: by default Doer says what's wrong and stays with the main service.
     const limited = () => Promise.reject(Object.assign(new Error('ChatGPT says you’ve reached a usage or rate limit.'), { code: 'limit' }));
     bridge.send = (o) => (o.provider.name === 'ChatGPT' ? limited() : realSend(o));
     await js(`doer.patch({ chatIds: { chatgpt: 'abc', claude: 'cl1' } })`);
+    const refused = await askAndWait('stay with me');
+    assert.deepStrictEqual([refused.status, refused.timing.provider, refused.timing.failedOver], ['error', 'chatgpt', false], 'no switching by itself');
+    // An error on screen doesn't block the next question, and the button asks the other service.
+    await js(`doer.send('switch-service', { retry: true })`);
+    for (let r; !(r = (await js(`doer.invoke('get-messages')`)).at(-1)) || r.id === refused.id || r.role !== 'assistant' || r.status === 'running';) await sleep(100);
+    const other2 = (await js(`doer.invoke('get-messages')`)).at(-1);
+    assert.deepStrictEqual([other2.status, other2.timing.provider], ['complete', 'claude'], other2.error);
+    assert.strictEqual(await js(`document.getElementById('service').textContent`), 'Claude ⇄', 'the chat shows where questions go');
+    await js(`doer.send('switch-service')`);
+    await sleep(100);
+    assert.strictEqual(await js(`document.getElementById('service').textContent`), 'ChatGPT ⇄');
+    await js(`doer.patch({ autoSwitch: true, chatIds: { chatgpt: 'abc', claude: 'cl2' } })`);
     const switched = await askAndWait('switch me');
     assert.strictEqual(switched.status, 'complete', switched.error);
     assert.deepStrictEqual([switched.timing.provider, switched.timing.failedOver, switched.timing.problem], ['claude', true, 'limit']);
@@ -146,25 +159,6 @@ app.whenReady().then(async () => {
     const half = await askAndWait('cut off');
     assert.deepStrictEqual([half.status, half.timing.provider, half.note], ['error', 'chatgpt', undefined]);
     bridge.send = realSend;
-
-    // The chat bridge on its own, against pages that misbehave. An old answer on the page must never come back as
-    // the answer to a question that didn't go out.
-    const page = (flags) => ({ ...bridge.PROVIDERS.chatgpt, url: (id) => `${fakeUrl.href}?${flags}#${id}` });
-    const sendTo = (flags, text) => bridge.send({ provider: page(flags), chatId: 't1', text });
-    const fails = async (flags, code) => {
-      const e = await sendTo(flags, 'lost question').then((r) => assert.fail(`${flags}: answered ${JSON.stringify(r.text)}`), (x) => x);
-      assert.strictEqual(e.code, code, `${flags}: ${e.message}`);
-    };
-    await fails('history&nosend', 'selector');
-    await fails('history&outofusage', 'limit');
-    const enter = await sendTo('history&ignoreclick', 'by enter');
-    assert.match(enter.text, /you said: by enter$/, 'a site that ignores the click gets Enter');
-    const draft = await sendTo('draft', 'clean');
-    assert.match(draft.text, /you said: clean$/, `the box is emptied first: ${draft.text}`);
-    // Two answers to choose from: the left one is taken (it's second in the markup), and the next question goes out.
-    const chosen = await sendTo('choice', 'pick');
-    assert.strictEqual(chosen.text, 'LEFT ANSWER to pick');
-    assert.match((await sendTo('choice', 'after')).text, /you said: after$/);
 
     await js(`doer.patch({ chatIds: { chatgpt: '', claude: '' } })`);
     const c = await askAndWait('third');

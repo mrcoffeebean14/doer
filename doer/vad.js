@@ -2,6 +2,8 @@
 // a sentence ends. Same model family and the same
 // settings as the original app (speech ≥ 0.3, silence < 0.25, 800 ms lead-in, 1.4 s pause ends a sentence,
 // sentences shorter than 400 ms are ignored). Runs in the main process on 32 ms frames at 16 kHz.
+const path = require('path');
+
 const FRAME = 512;
 const FRAME_MS = FRAME / 16;
 const POSITIVE = 0.3, NEGATIVE = 0.25;
@@ -15,11 +17,15 @@ const CONFIRM_FRAMES = 4;
 // streaming (onAudio) it isn't: a forced cut there splits a word in half and the recogniser garbles it.
 const MAX_FRAMES = Math.round(28000 / FRAME_MS);
 
+// The model comes with Doer (2 MB, assets/models, MIT licence): it used to be downloaded at the first session, so
+// without a connection to huggingface.co there was no transcript at all. cacheDir: where a download would go.
+const BUNDLED = path.join(__dirname, 'assets', 'models').replace(/app\.asar(?=[\\/])/, 'app.asar.unpacked');
 let model = null;
 function loadVad(cacheDir) {
   model ??= (async () => {
     const { AutoModel, Tensor, env, LogLevel } = await import('@huggingface/transformers');
     env.cacheDir = cacheDir;
+    env.localModelPath = BUNDLED;
     env.logLevel = LogLevel.ERROR; // Silero isn't a built-in model type; skip the "Unknown model class" warning
     const m = await AutoModel.from_pretrained('onnx-community/silero-vad', { config: { model_type: 'custom' }, dtype: 'fp32' });
     return { m, Tensor };
